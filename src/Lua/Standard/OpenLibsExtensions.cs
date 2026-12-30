@@ -1,6 +1,8 @@
-using FixedMathSharp;
 using Lua.Runtime;
+#if NFM_WORLD
+using FixedMathSharp;
 using NFMWorldLibrary.FixedMath;
+#endif
 
 namespace Lua.Standard;
 
@@ -175,6 +177,7 @@ public static class OpenLibsExtensions
         globalState.LoadedModules["debug"] = debug;
     }
 
+#if NFM_WORLD
     public static void OpenFixedMathLibrary(this LuaState state)
     {
         var globalState = state.GlobalState;
@@ -324,6 +327,8 @@ public static class OpenLibsExtensions
         }
     }
 
+#endif
+
     public static void OpenStandardLibraries(this LuaState state)
     {
         state.OpenBasicLibrary();
@@ -336,6 +341,8 @@ public static class OpenLibsExtensions
         state.OpenStringLibrary();
         state.OpenTableLibrary();
         state.OpenDebugLibrary();
+#if NFM_WORLD
         state.OpenFixedMathLibrary();
+#endif
     }
 }

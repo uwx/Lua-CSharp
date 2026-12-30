@@ -3,10 +3,12 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using FixedMathSharp;
 using Lua.Internal;
 using Lua.Runtime;
+#if NFM_WORLD
+using FixedMathSharp;
 using NFMWorldLibrary.FixedMath;
+#endif
 
 namespace Lua;
 
@@ -23,11 +25,13 @@ public enum LuaValueType : byte
     UserData,
     Table,
 
+#if NFM_WORLD
     // Added NFMW types
     Fixed64,
     Fixed64Vector3,
     Fixed64Angle,
     Fixed64Euler,
+#endif
 
     // this is like userdata but the type is wrapped so you don't need to make your type implement ILuaUserData,
     // useful for e.g. making userdatas out of standard library objects
@@ -49,7 +53,12 @@ internal class UserDataObject : ILuaUserData
     public LuaTable? Metatable { get; set; }
 }
 
+#if NFM_WORLD
+// Sized for the largest inline payload, Vector3d (3 * 8 bytes).
 [InlineArray(24)]
+#else
+[InlineArray(8)]
+#endif
 internal struct ValueUnion
 {
     private byte _b;
@@ -80,6 +89,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool ReadAsBool() => ReadAsDouble() != 0;
 
+#if NFM_WORLD
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Fixed64 ReadAsFixed64() => MemoryMarshal.Read<Fixed64>(valueUnion);
 
@@ -91,6 +101,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal f64Euler ReadAsF64Euler() => MemoryMarshal.Read<f64Euler>(valueUnion);
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal UserDataObject ReadAsUserData2() => Unsafe.As<UserDataObject>(referenceValue!);
@@ -176,12 +187,14 @@ public readonly struct LuaValue : IEquatable<LuaValue>
                 return true;
             }
         }
+#if NFM_WORLD
         else if (typeof(T) == typeof(Fixed64))
         {
             // Number → Fixed64 conversion (lossy by design)
             result = (T) (object) (Fixed64) value;
             return true;
         }
+#endif
         else if (value is T exact)
         {
             result = exact;
@@ -241,11 +254,13 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             result = (T) (object) (ulong) value;
             return true;
         }
+#if NFM_WORLD
         else if (typeof(T) == typeof(Fixed64))
         {
             result = (T) (object) (Fixed64) value;
             return true;
         }
+#endif
         else if (value is T exact)
         {
             result = exact;
@@ -371,6 +386,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         return false;
     }
 
+#if NFM_WORLD
     private bool TryReadFixed64As<T>([MaybeNullWhen(false)] out T result)
     {
         var value = ReadAsFixed64();
@@ -452,6 +468,8 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         return false;
     }
 
+#endif
+
     public bool TryRead<T>([MaybeNullWhen(false)] out T result)
     {
         if (typeof(T) == typeof(LuaValue))
@@ -472,10 +490,12 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             LuaValueType.UserData => TryReadUserDataAs(out result),
             LuaValueType.UserData2 => TryReadUserData2As(out result),
             LuaValueType.Table => TryReadTableAs(out result),
+#if NFM_WORLD
             LuaValueType.Fixed64 => TryReadFixed64As(out result),
             LuaValueType.Fixed64Vector3 => TryReadF64Vector3As(out result),
             LuaValueType.Fixed64Angle => TryReadF64AngleAs(out result),
             LuaValueType.Fixed64Euler => TryReadF64EulerAs(out result),
+#endif
             _ => ReturnDefault(out result),
         };
     }
@@ -582,6 +602,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         return false;
     }
 
+#if NFM_WORLD
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryReadFixed64(out Fixed64 result)
     {
@@ -646,6 +667,8 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         return false;
     }
 
+#endif
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryReadDouble(out double result)
     {
@@ -659,10 +682,12 @@ public readonly struct LuaValue : IEquatable<LuaValue>
                 result = ReadAsInt64();
                 return true;
 
+#if NFM_WORLD
             // Fixed64 → double coercion (lossy)
             case LuaValueType.Fixed64:
                 result = (double) ReadAsFixed64();
                 return true;
+#endif
 
             default:
                 return TryParseToDouble(out result);
@@ -752,10 +777,12 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         {
             LuaValueType.Boolean => (T) (object) ReadAsBool(),
             LuaValueType.Number => (T) (object) ReadAsDouble(),
+#if NFM_WORLD
             LuaValueType.Fixed64 => (T) (object) ReadAsFixed64(),
             LuaValueType.Fixed64Vector3 => (T) (object) ReadAsF64Vector3(),
             LuaValueType.Fixed64Angle => (T) (object) ReadAsF64Angle(),
             LuaValueType.Fixed64Euler => (T) (object) ReadAsF64Euler(),
+#endif
             LuaValueType.String or
                 LuaValueType.Thread or
                 LuaValueType.Function or
@@ -796,10 +823,12 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             uint uintValue => uintValue,
             ulong ulongValue => ulongValue,
             float floatValue => floatValue,
+#if NFM_WORLD
             Fixed64 fixed64Value => fixed64Value,
             Vector3d vec3Value => vec3Value,
             f64AngleSingle angleValue => new LuaValue(angleValue),
             f64Euler eulerValue => new LuaValue(eulerValue),
+#endif
             _ => NewLightUserData(obj),
         };
     }
@@ -874,6 +903,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
     {
     }
 
+#if NFM_WORLD
     // TODO: expose ValueUnion and move these constructors to dedicated project
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -911,6 +941,8 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         Unsafe.SkipInit(out valueUnion);
         MemoryMarshal.Write(valueUnion, value);
     }
+
+#endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public LuaValue(long value) : this(LuaValueType.Integer, value, null)
@@ -977,6 +1009,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         return value != null ? new(value) : Nil;
     }
 
+#if NFM_WORLD
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static implicit operator LuaValue(Fixed64 value)
     {
@@ -1025,6 +1058,8 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         return value != null ? new(value.Value) : Nil;
     }
 
+#endif
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override int GetHashCode()
     {
@@ -1033,10 +1068,12 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             LuaValueType.Nil => 0,
             LuaValueType.Boolean or LuaValueType.Number => ReadAsDouble().GetHashCode(),
             LuaValueType.Integer => ((double) ReadAsInt64()).GetHashCode(),
+#if NFM_WORLD
             LuaValueType.Fixed64 => ReadAsFixed64().GetHashCode(),
             LuaValueType.Fixed64Vector3 => ReadAsF64Vector3().GetHashCode(),
             LuaValueType.Fixed64Angle => ReadAsF64Angle().GetHashCode(),
             LuaValueType.Fixed64Euler => ReadAsF64Euler().GetHashCode(),
+#endif
             LuaValueType.String => ReadAsString().GetHashCode(),
             _ => referenceValue!.GetHashCode(),
         };
@@ -1049,10 +1086,12 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         {
             LuaValueType.Boolean or LuaValueType.Number => other.ReadAsDouble() == ReadAsDouble(),
             LuaValueType.Integer => other.ReadAsInt64() == ReadAsInt64(),
+#if NFM_WORLD
             LuaValueType.Fixed64 => other.ReadAsFixed64() == ReadAsFixed64(),
             LuaValueType.Fixed64Vector3 => other.ReadAsF64Vector3() == ReadAsF64Vector3(),
             LuaValueType.Fixed64Angle => other.ReadAsF64Angle() == ReadAsF64Angle(),
             LuaValueType.Fixed64Euler => other.ReadAsF64Euler() == ReadAsF64Euler(),
+#endif
             LuaValueType.String => other.ReadAsString() == ReadAsString(),
             _ => other.referenceValue == referenceValue,
         };
@@ -1123,10 +1162,12 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             LuaValueType.String => ReadAsString(),
             LuaValueType.Number => ReadAsDouble().ToString(format, formatProvider),
             LuaValueType.Integer => ReadAsInt64().ToString(format, formatProvider),
+#if NFM_WORLD
             LuaValueType.Fixed64 => ReadAsFixed64().ToString(),
             LuaValueType.Fixed64Vector3 => ReadAsF64Vector3().ToString(),
             LuaValueType.Fixed64Angle => ReadAsF64Angle().ToString(),
             LuaValueType.Fixed64Euler => ReadAsF64Euler().ToString(),
+#endif
             LuaValueType.Function => $"function: {referenceValue!.GetHashCode()}",
             LuaValueType.Thread => $"thread: {referenceValue!.GetHashCode()}",
             LuaValueType.Table => $"table: {referenceValue!.GetHashCode()}",
@@ -1150,10 +1191,12 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             LuaValueType.String => "string",
             LuaValueType.Number => "number",
             LuaValueType.Integer => "number",
+#if NFM_WORLD
             LuaValueType.Fixed64 => "fixed64",
             LuaValueType.Fixed64Vector3 => "fixed64vector3",
             LuaValueType.Fixed64Angle => "f64angle",
             LuaValueType.Fixed64Euler => "f64euler",
+#endif
             LuaValueType.Function => "function",
             LuaValueType.Thread => "thread",
             LuaValueType.Table => "table",
@@ -1192,6 +1235,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             result = LuaValueType.String;
             return true;
         }
+#if NFM_WORLD
         else if (type == typeof(Fixed64))
         {
             result = LuaValueType.Fixed64;
@@ -1212,6 +1256,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             result = LuaValueType.Fixed64Euler;
             return true;
         }
+#endif
         else if (type.IsAssignableTo(typeof(LuaFunction)))
         {
             result = LuaValueType.Function;

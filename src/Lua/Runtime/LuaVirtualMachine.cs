@@ -1,10 +1,12 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+#if NFM_WORLD
 using FixedMathSharp;
+using NFMWorldLibrary.FixedMath;
+#endif
 using Lua.Internal;
 using Lua.Internal.CompilerServices;
-using NFMWorldLibrary.FixedMath;
 
 // ReSharper disable MethodHasAsyncOverload
 
@@ -1089,8 +1091,10 @@ public static partial class LuaVirtualMachine
     {
         static abstract bool BOpI(long left, long right);
         static abstract bool BOpN(double left, double right);
+#if NFM_WORLD
         static abstract bool BOpF64(Fixed64 left, Fixed64 right);
         static abstract bool BOpF64Angle(f64AngleSingle left, f64AngleSingle right);
+#endif
         static abstract bool BOpS(string left, string right);
     }
 
@@ -1098,8 +1102,10 @@ public static partial class LuaVirtualMachine
     {
         public static bool BOpI(long left, long right) => left < right;
         public static bool BOpN(double left, double right) => left < right;
+#if NFM_WORLD
         public static bool BOpF64(Fixed64 left, Fixed64 right) => left < right;
         public static bool BOpF64Angle(f64AngleSingle left, f64AngleSingle right) => left < right;
+#endif
         public static bool BOpS(string left, string right) => StringComparer.Ordinal.Compare(left, right) < 0;
     }
 
@@ -1107,8 +1113,10 @@ public static partial class LuaVirtualMachine
     {
         public static bool BOpI(long left, long right) => left <= right;
         public static bool BOpN(double left, double right) => left <= right;
+#if NFM_WORLD
         public static bool BOpF64(Fixed64 left, Fixed64 right) => left <= right;
         public static bool BOpF64Angle(f64AngleSingle left, f64AngleSingle right) => left <= right;
+#endif
         public static bool BOpS(string left, string right) => StringComparer.Ordinal.Compare(left, right) <= 0;
     }
 
@@ -1147,6 +1155,7 @@ public static partial class LuaVirtualMachine
             return true;
         }
 
+#if NFM_WORLD
         // Fixed64 comparison (TryReadFixed64 converts Number → Fixed64)
         if (vb.TryReadFixed64(out var f64B) && vc.TryReadFixed64(out var f64C))
         {
@@ -1170,6 +1179,7 @@ public static partial class LuaVirtualMachine
 
             return true;
         }
+#endif
 
         if (vb.TryReadString(out var strB) && vc.TryReadString(out var strC))
         {
@@ -1667,6 +1677,7 @@ public static partial class LuaVirtualMachine
             return true;
         }
 
+#if NFM_WORLD
         // Fixed64 unary minus (must precede TryReadDouble to preserve type)
         if (vb.Type == LuaValueType.Fixed64)
         {
@@ -1702,6 +1713,7 @@ public static partial class LuaVirtualMachine
             stack.NotifyTop(ra1);
             return true;
         }
+#endif
 
         if (vb.TryReadDouble(out var numB))
         {
@@ -1720,10 +1732,12 @@ public static partial class LuaVirtualMachine
         static abstract double BArith(double left, double right);
         static abstract double BArith(long left, double right);
         static abstract double BArith(double left, long right);
+#if NFM_WORLD
         static abstract Fixed64 BArith(Fixed64 left, Fixed64 right);
         static abstract f64AngleSingle BArith(f64AngleSingle left, f64AngleSingle right);
         static abstract Vector3d BArith(Vector3d left, Vector3d right);
         static abstract f64Euler BArith(f64Euler left, f64Euler right);
+#endif
     }
 
     class BinaryArithAdd : IBinaryArith
@@ -1732,10 +1746,12 @@ public static partial class LuaVirtualMachine
         public static double BArith(double left, double right) => left + right;
         public static double BArith(long left, double right) => left + right;
         public static double BArith(double left, long right) => left + right;
+#if NFM_WORLD
         public static Fixed64 BArith(Fixed64 left, Fixed64 right) => left + right;
         public static f64AngleSingle BArith(f64AngleSingle left, f64AngleSingle right) => left + right;
         public static Vector3d BArith(Vector3d left, Vector3d right) => left + right;
         public static f64Euler BArith(f64Euler left, f64Euler right) => left + right;
+#endif
     }
 
     class BinaryArithSub : IBinaryArith
@@ -1744,10 +1760,12 @@ public static partial class LuaVirtualMachine
         public static double BArith(double left, double right) => left - right;
         public static double BArith(long left, double right) => left - right;
         public static double BArith(double left, long right) => left - right;
+#if NFM_WORLD
         public static Fixed64 BArith(Fixed64 left, Fixed64 right) => left - right;
         public static f64AngleSingle BArith(f64AngleSingle left, f64AngleSingle right) => left - right;
         public static Vector3d BArith(Vector3d left, Vector3d right) => left - right;
         public static f64Euler BArith(f64Euler left, f64Euler right) => left - right;
+#endif
     }
 
     class BinaryArithMul : IBinaryArith
@@ -1756,10 +1774,12 @@ public static partial class LuaVirtualMachine
         public static double BArith(double left, double right) => left * right;
         public static double BArith(long left, double right) => left * right;
         public static double BArith(double left, long right) => left * right;
+#if NFM_WORLD
         public static Fixed64 BArith(Fixed64 left, Fixed64 right) => left * right;
         public static f64AngleSingle BArith(f64AngleSingle left, f64AngleSingle right) => left * right;
         public static Vector3d BArith(Vector3d left, Vector3d right) => left * right;
         public static f64Euler BArith(f64Euler left, f64Euler right) => throw new InvalidOperationException("f64Euler multiplication is not defined");
+#endif
     }
 
     class BinaryArithDiv : IBinaryArith
@@ -1768,10 +1788,12 @@ public static partial class LuaVirtualMachine
         public static double BArith(double left, double right) => left / right;
         public static double BArith(long left, double right) => left / right;
         public static double BArith(double left, long right) => left / right;
+#if NFM_WORLD
         public static Fixed64 BArith(Fixed64 left, Fixed64 right) => left / right;
         public static f64AngleSingle BArith(f64AngleSingle left, f64AngleSingle right) => left / right;
         public static Vector3d BArith(Vector3d left, Vector3d right) => left / right;
         public static f64Euler BArith(f64Euler left, f64Euler right) => throw new InvalidOperationException("f64Euler division is not defined");
+#endif
     }
 
     class BinaryArithMod : IBinaryArith
@@ -1799,10 +1821,12 @@ public static partial class LuaVirtualMachine
         }
         public static double BArith(long left, double right) => BArith((double)left, (double)right);
         public static double BArith(double left, long right) => BArith((double)left, (double)right);
+#if NFM_WORLD
         public static Fixed64 BArith(Fixed64 left, Fixed64 right) => left % right;
         public static f64AngleSingle BArith(f64AngleSingle left, f64AngleSingle right) => throw new InvalidOperationException("Modulus operation is not defined for f64AngleSingle.");
         public static Vector3d BArith(Vector3d left, Vector3d right) => throw new InvalidOperationException("Modulus operation is not defined for Vector3d.");
         public static f64Euler BArith(f64Euler left, f64Euler right) => throw new InvalidOperationException("Modulus operation is not defined for f64Euler.");
+#endif
     }
 
     class BinaryArithPow : IBinaryArith
@@ -1811,10 +1835,12 @@ public static partial class LuaVirtualMachine
         public static double BArith(double left, double right) => Math.Pow(left, right);
         public static double BArith(long left, double right) => Math.Pow(left, right);
         public static double BArith(double left, long right) => Math.Pow(left, right);
+#if NFM_WORLD
         public static Fixed64 BArith(Fixed64 left, Fixed64 right) => FixedMath.Pow(left, right);
         public static f64AngleSingle BArith(f64AngleSingle left, f64AngleSingle right) => throw new InvalidOperationException("Power operation is not defined for f64AngleSingle.");
         public static Vector3d BArith(Vector3d left, Vector3d right) => throw new InvalidOperationException("Power operation is not defined for Vector3d.");
         public static f64Euler BArith(f64Euler left, f64Euler right) => throw new InvalidOperationException("Power operation is not defined for f64Euler.");
+#endif
     }
 
     class BinaryArithIDiv : IBinaryArith
@@ -1833,10 +1859,12 @@ public static partial class LuaVirtualMachine
         public static double BArith(double left, double right) => Math.Floor(left / right);
         public static double BArith(long left, double right) => Math.Floor(left / right);
         public static double BArith(double left, long right) => Math.Floor(left / right);
+#if NFM_WORLD
         public static Fixed64 BArith(Fixed64 left, Fixed64 right) => FixedMath.Floor(left / right);
         public static f64AngleSingle BArith(f64AngleSingle left, f64AngleSingle right) => throw new InvalidOperationException("Integer division is not defined for f64AngleSingle.");
         public static Vector3d BArith(Vector3d left, Vector3d right) => throw new InvalidOperationException("Integer division is not defined for Vector3d.");
         public static f64Euler BArith(f64Euler left, f64Euler right) => throw new InvalidOperationException("Integer division is not defined for f64Euler.");
+#endif
     }
 
     private static bool OpBinaryArith<TArith>(
@@ -1899,6 +1927,7 @@ public static partial class LuaVirtualMachine
             }
         }
 
+#if NFM_WORLD
         // Fixed64 + Fixed64 fast path (same-type only, no cross-type coercion).
         // '//' has no Fixed64 form, so it falls through to the double path.
         if (
@@ -2018,6 +2047,9 @@ public static partial class LuaVirtualMachine
              && vb.Type != vc.Type)
             || ((vb.Type == LuaValueType.Fixed64Angle || vc.Type == LuaValueType.Fixed64Angle)
                 && vb.Type != vc.Type);
+#else
+        const bool skipCoercion = false;
+#endif
 
         if (!skipCoercion && vb.TryReadDouble(out var numB) && vc.TryReadDouble(out var numC))
         {

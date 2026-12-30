@@ -11,4 +11,12 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>Icon.png</PackageIcon>
   </PropertyGroup>
+
+  <!-- NFM-World integration (fixed-point value types, the f64* libraries and the game-corpus tests).
+       On when this checkout sits next to NFMWorld.Math in the game's tree; override with
+       -p:NfmWorld=true|false. -->
+  <PropertyGroup>
+    <NfmWorld Condition="'$(NfmWorld)' == '' And Exists('$(MSBuildThisFileDirectory)..\NFMWorld.Math\NFMWorld.Math.csproj')">true</NfmWorld>
+    <DefineConstants Condition="'$(NfmWorld)' == 'true'">$(DefineConstants);NFM_WORLD</DefineConstants>
+  </PropertyGroup>
 </Project>

@@ -1,3 +1,4 @@
+#if NFM_WORLD
 using System.Globalization;
 using FixedMathSharp;
 using Lua.Runtime;
@@ -605,3 +606,4 @@ public sealed class FixedMathLibrary
         return new(context.Return((LuaValue)FixedMath.RadToDeg(x)));
     }
 }
+#endif

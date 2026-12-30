@@ -751,10 +751,12 @@ public sealed class BasicLibrary
                     LuaValueType.UserData => "userdata",
                     LuaValueType.UserData2 => "userdata",
                     LuaValueType.Table => "table",
+#if NFM_WORLD
                     LuaValueType.Fixed64 => "fixed64",
                     LuaValueType.Fixed64Vector3 => "fixed64vector3",
                     LuaValueType.Fixed64Angle => "f64angle",
                     LuaValueType.Fixed64Euler => "f64euler",
+#endif
                     _ => throw new NotImplementedException(),
                 }
             )

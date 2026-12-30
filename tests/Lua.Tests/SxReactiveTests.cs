@@ -1,3 +1,4 @@
+#if NFM_WORLD
 using Lua.IO;
 using Lua.Platforms;
 using Lua.Standard;
@@ -1120,3 +1121,4 @@ public sealed class SxReactiveTests
         Assert.That(afterSelect, Does.Not.Contain("Alpha"), "popup closes after selecting");
     }
 }
+#endif

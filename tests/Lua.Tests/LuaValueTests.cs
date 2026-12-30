@@ -1,5 +1,7 @@
+#if NFM_WORLD
 using FixedMathSharp;
 using NFMWorldLibrary.FixedMath;
+#endif
 
 namespace Lua.Tests;
 
@@ -79,6 +81,7 @@ public class LuaValueTests
         Assert.That(ulongType, Is.EqualTo(LuaValueType.Number));
     }
 
+#if NFM_WORLD
     // ---- Fixed64 tests ----
 
     [Test]
@@ -601,4 +604,5 @@ public class LuaValueTests
         Assert.That(LuaValue.ToString(LuaValueType.Fixed64Angle), Is.EqualTo("f64angle"));
         Assert.That(LuaValue.ToString(LuaValueType.Fixed64Euler), Is.EqualTo("f64euler"));
     }
+#endif
 }

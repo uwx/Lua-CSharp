@@ -306,9 +306,11 @@ public class CodeGenEquivalenceTests
         );
     }
 
+#if NFM_WORLD
     [TestCaseSource(typeof(CorpusGoldenTests), nameof(CorpusGoldenTests.CorpusFiles))]
     public void CorpusFileIsByteIdentical(string sourcePath)
     {
         AssertEquivalent(File.ReadAllText(sourcePath));
     }
+#endif
 }

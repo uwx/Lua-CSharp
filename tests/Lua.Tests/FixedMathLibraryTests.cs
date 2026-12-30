@@ -1,3 +1,4 @@
+#if NFM_WORLD
 using FixedMathSharp;
 using Lua.Standard;
 using NFMWorldLibrary.FixedMath;
@@ -1097,3 +1098,4 @@ public class FixedMathLibraryTests
         Assert.That((double)f64, Is.InRange(89.9, 90.1));
     }
 }
+#endif

@@ -39,10 +39,12 @@ sealed class LuaGlobalState
     LuaTable? booleanMetatable;
     LuaTable? functionMetatable;
     LuaTable? stateMetatable;
+#if NFM_WORLD
     LuaTable? fixed64Metatable;
     LuaTable? fixed64Vector3Metatable;
     LuaTable? fixed64AngleMetatable;
     LuaTable? fixed64EulerMetatable;
+#endif
 
     // Inline cache for metamethod resolution, keyed by (metatable identity, name).
     // Entries are invalidated via MetamethodCache.Epoch (bumped on setmetatable or any
@@ -101,10 +103,12 @@ sealed class LuaGlobalState
             LuaValueType.Number or LuaValueType.Integer => numberMetatable,
             LuaValueType.Function => functionMetatable,
             LuaValueType.Thread => stateMetatable,
+#if NFM_WORLD
             LuaValueType.Fixed64 => fixed64Metatable,
             LuaValueType.Fixed64Vector3 => fixed64Vector3Metatable,
             LuaValueType.Fixed64Angle => fixed64AngleMetatable,
             LuaValueType.Fixed64Euler => fixed64EulerMetatable,
+#endif
             LuaValueType.UserData => value.UnsafeRead<ILuaUserData>().Metatable,
             // UnsafeRead here just gets you down to the object inside the UserDataObject, which is not what we want
             LuaValueType.UserData2 => Unsafe.As<object, UserDataObject>(ref Unsafe.AsRef(in value.referenceValue)!).Metatable,
@@ -175,6 +179,7 @@ sealed class LuaGlobalState
             case LuaValueType.Thread:
                 stateMetatable = metatable;
                 break;
+#if NFM_WORLD
             case LuaValueType.Fixed64:
                 fixed64Metatable = metatable;
                 break;
@@ -187,6 +192,7 @@ sealed class LuaGlobalState
             case LuaValueType.Fixed64Euler:
                 fixed64EulerMetatable = metatable;
                 break;
+#endif
             case LuaValueType.UserData:
                 value.UnsafeRead<ILuaUserData>().Metatable = metatable;
                 break;

@@ -1,3 +1,4 @@
+#if NFM_WORLD
 using Lua.Runtime;
 using Lua.Standard;
 
@@ -102,3 +103,4 @@ public class CorpusGoldenTests
         );
     }
 }
+#endif

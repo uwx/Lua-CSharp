@@ -1,3 +1,4 @@
+#if NFM_WORLD
 using Lua.CodeAnalysis.Compilation.Ast;
 using Lua.Standard;
 
@@ -83,3 +84,4 @@ public class AstBuildSmokeTests
         );
     }
 }
+#endif
