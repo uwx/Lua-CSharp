@@ -1,16 +1,20 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 namespace Lua.Internal;
 
 struct PooledList<T> : IDisposable
 {
+    const int InlineCapacity = 16;
+
     InlineArray16<T> inlineBuffer;
-    
+
     T[]? buffer;
     int tail;
 
-    private readonly int _sizeHint = 32;
+    // Zero in a default instance, which is a valid empty list.
+    readonly int _sizeHint;
 
     public PooledList(int sizeHint)
     {
@@ -29,22 +33,25 @@ struct PooledList<T> : IDisposable
 
         if (buffer == null)
         {
-            if (tail < 16)
+            if (tail < InlineCapacity)
             {
                 inlineBuffer[tail] = item;
                 tail++;
                 return;
             }
-            
-            buffer = ArrayPool<T>.Shared.Rent(_sizeHint);
+
+            buffer = ArrayPool<T>.Shared.Rent(Math.Max(_sizeHint, InlineCapacity * 2));
             ((Span<T>)inlineBuffer).CopyTo(buffer);
         }
         else if (buffer.Length == tail)
         {
             var newArray = ArrayPool<T>.Shared.Rent(tail * 2);
-            buffer.AsSpan().CopyTo(newArray);
-            ArrayPool<T>.Shared.Return(buffer);
+            buffer.AsSpan(0, tail).CopyTo(newArray);
+            newArray[tail] = item;
+            ArrayPool<T>.Shared.Return(buffer, RuntimeHelpers.IsReferenceOrContainsReferences<T>());
             buffer = newArray;
+            tail++;
+            return;
         }
 
         buffer[tail] = item;
@@ -57,7 +64,7 @@ struct PooledList<T> : IDisposable
 
         if (buffer == null)
         {
-            if (tail + items.Length <= 16)
+            if (tail + items.Length <= InlineCapacity)
             {
                 items.CopyTo(((Span<T>)inlineBuffer)[tail..]);
                 tail += items.Length;
@@ -76,9 +83,12 @@ struct PooledList<T> : IDisposable
             }
 
             var newArray = ArrayPool<T>.Shared.Rent(newSize);
-            buffer.AsSpan().CopyTo(newArray);
-            ArrayPool<T>.Shared.Return(buffer);
+            buffer.AsSpan(0, tail).CopyTo(newArray);
+            items.CopyTo(newArray.AsSpan(tail));
+            ArrayPool<T>.Shared.Return(buffer, RuntimeHelpers.IsReferenceOrContainsReferences<T>());
             buffer = newArray;
+            tail += items.Length;
+            return;
         }
 
         items.CopyTo(buffer.AsSpan()[tail..]);
@@ -137,7 +147,7 @@ struct PooledList<T> : IDisposable
 
         if (buffer != null)
         {
-            ArrayPool<T>.Shared.Return(buffer);
+            ArrayPool<T>.Shared.Return(buffer, RuntimeHelpers.IsReferenceOrContainsReferences<T>());
             buffer = null;
         }
 
@@ -147,18 +157,19 @@ struct PooledList<T> : IDisposable
     public T this[int index]
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => AsSpan(this)[index];
+        get => AsSpan()[index];
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static ReadOnlySpan<T> AsSpan(in PooledList<T> list)
+    [UnscopedRef]
+    public readonly ReadOnlySpan<T> AsSpan()
     {
-        if (list.buffer == null)
+        if (buffer == null)
         {
-            return ((ReadOnlySpan<T>)list.inlineBuffer)[..list.tail];
+            return ((ReadOnlySpan<T>)inlineBuffer)[..tail];
         }
 
-        return new(list.buffer, 0, list.tail);
+        return new(buffer, 0, tail);
     }
 
     void ThrowIfDisposed()

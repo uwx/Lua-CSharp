@@ -9,9 +9,13 @@ class MethodMetadata
     public bool IsConstructor { get; }
     public bool IsAsync { get; }
     public bool HasReturnValue { get; }
-    public bool HasMemberAttribute { get; }
-    public bool HasMetamethodAttribute { get; }
+    public bool HasMemberAttribute { get; set; }
+    public bool HasMetamethodAttribute { get; set; }
     public bool IsAutoDetectedOperator { get; }
+    public bool HasCancellationTokenParameter { get; }
+    public bool HasParamsLikeParameter { get; }
+    public bool ParamsAsMemory { get; }
+    public int FixedParameterCount { get; }
     public string LuaMemberName { get; }
     public LuaObjectMetamethod Metamethod { get; }
 
@@ -22,12 +26,11 @@ class MethodMetadata
         IsStatic = symbol.IsStatic || IsConstructor;
 
         var returnType = symbol.ReturnType;
+        // Arrays/pointers have no containing namespace; type parameters are not awaitable types.
         var fullName =
-            (
-                returnType.ContainingNamespace.IsGlobalNamespace
-                    ? ""
-                    : returnType.ContainingNamespace + "."
-            ) + returnType.Name;
+            returnType is INamedTypeSymbol namedType && namedType.ContainingNamespace is { } ns
+                ? (ns.IsGlobalNamespace ? "" : ns + ".") + namedType.Name
+                : null;
         IsAsync =
             fullName
                 is "System.Threading.Tasks.Task"
@@ -79,6 +82,52 @@ class MethodMetadata
             IsAutoDetectedOperator = true;
             Metamethod = autoMetamethod;
         }
+
+        var parameters = symbol.Parameters;
+        var parameterCount = parameters.Length;
+        if (
+            parameterCount > 0
+            && parameters[parameterCount - 1].RefKind == RefKind.None
+            && SymbolEqualityComparer.Default.Equals(
+                parameters[parameterCount - 1].Type,
+                references.CancellationToken
+            )
+        )
+        {
+            HasCancellationTokenParameter = true;
+            parameterCount--;
+        }
+
+        // A borrowed argument view must be last, except for the injected cancellation token.
+        // In particular, a token-only method has no preceding parameter to inspect.
+        if (
+            parameterCount > 0
+            && parameters[parameterCount - 1].RefKind == RefKind.None
+            && parameters[parameterCount - 1].Type
+                is INamedTypeSymbol { TypeArguments.Length: 1 } parameterType
+            && SymbolEqualityComparer.Default.Equals(
+                parameterType.TypeArguments[0],
+                references.LuaValue
+            )
+        )
+        {
+            ParamsAsMemory = SymbolEqualityComparer.Default.Equals(
+                parameterType.OriginalDefinition,
+                references.ReadOnlyMemory
+            );
+            HasParamsLikeParameter =
+                ParamsAsMemory
+                || SymbolEqualityComparer.Default.Equals(
+                    parameterType.OriginalDefinition,
+                    references.ReadOnlySpan
+                );
+            if (HasParamsLikeParameter)
+            {
+                parameterCount--;
+            }
+        }
+
+        FixedParameterCount = parameterCount;
     }
 
     /// <summary>

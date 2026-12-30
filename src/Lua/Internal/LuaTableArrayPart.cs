@@ -1,5 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
-
 namespace Lua.Internal;
 
 /// <summary>
@@ -50,72 +48,6 @@ struct LuaTableArrayPart
 
         var newLength = newCapacity <= 8 ? 8 : MathEx.NextPowerOfTwo(newCapacity);
         Array.Resize(ref array, newLength);
-    }
-    
-    void GrowForInsertion(int indexToInsert, int insertionCount = 1)
-    {
-        var requiredCapacity = checked(array.Length + insertionCount);
-        var newLength = requiredCapacity <= 8 ? 8 : MathEx.NextPowerOfTwo(requiredCapacity);
-
-        var newItems = new LuaValue[newLength];
-        if (indexToInsert != 0)
-        {
-            Array.Copy(array, newItems, length: indexToInsert);
-        }
-
-        if (array.Length != indexToInsert)
-        {
-            Array.Copy(array, indexToInsert, newItems, indexToInsert + insertionCount, array.Length - indexToInsert);
-        }
-
-        array = newItems;
-    }
-
-    /// <summary><paramref name="index"/> is a 1-origin Lua array index.</summary>
-    public LuaValue RemoveAt(int index)
-    {
-        var arrayIndex = index - 1;
-        var value = array[arrayIndex];
-
-        if (arrayIndex < array.Length - 1)
-        {
-            array.AsSpan(arrayIndex + 1).CopyTo(array.AsSpan(arrayIndex));
-        }
-
-        array[^1] = default;
-
-        return value;
-    }
-
-    /// <summary><paramref name="index"/> is a 1-origin Lua array index.</summary>
-    public void Insert(int index, in LuaValue value)
-    {
-        if (index <= 0 || index > array.Length + 1)
-        {
-            ThrowIndexOutOfRangeException();
-        }
-
-        var arrayIndex = index - 1;
-
-        if (arrayIndex >= array.Length || array[^1].Type != LuaValueType.Nil)
-        {
-            GrowForInsertion(array.Length);
-        }
-        else if (arrayIndex != array.Length - 1)
-        {
-            array
-                .AsSpan(arrayIndex, array.Length - arrayIndex - 1)
-                .CopyTo(array.AsSpan(arrayIndex + 1));
-        }
-
-        array[arrayIndex] = value;
-        return;
-        
-        [DoesNotReturn]
-        static void ThrowIndexOutOfRangeException()
-        {
-            throw new IndexOutOfRangeException();
-        }
     }
 
     public readonly LuaTableArrayPart Clone() => new((LuaValue[])array.Clone());

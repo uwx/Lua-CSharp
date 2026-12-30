@@ -51,7 +51,6 @@ static class AstParser
                 LookAheadToken2 = new(0, TkEos),
                 L = l,
                 Source = name,
-                Buffer = new(r.Length),
                 StringPool = internPool,
             }
         );

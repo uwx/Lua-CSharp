@@ -11,18 +11,21 @@ sealed class LuaGlobalState
 {
     // states
     readonly LuaState mainState;
-    FastStackCore<LuaState> stateStack;
     readonly LuaTable environment;
     readonly LuaTable registry = new();
-    readonly UpValue envUpValue;
 
     FastStackCore<LuaDebug.LuaDebugBuffer> debugBufferPool;
 
     public LuaPlatform Platform { get; set; }
     public ILuaModuleLoader? ModuleLoader { get; set; }
+    internal Runtime.ILuaDebugSession? Debugger;
 
-    internal UpValue EnvUpValue => envUpValue;
-    internal ref FastStackCore<LuaState> ThreadStack => ref stateStack;
+    // Active host entries and coroutine resumes; yielded frames do not count.
+    internal int ActiveExecutions;
+
+    // Coroutines share this policy so Lua code cannot reset the limit by creating a new thread.
+    internal int MaxCallDepth = 100_000;
+
     internal ref FastStackCore<LuaDebug.LuaDebugBuffer> DebugBufferPool => ref debugBufferPool;
 
     public LuaTable Environment => environment;
@@ -51,7 +54,10 @@ sealed class LuaGlobalState
     // "__"-prefixed table write). Metatables are stable in practice, so the hit rate is
     // very high (e.g. an enum's __eq is resolved once per metatable, not per comparison).
     const int MetamethodCacheSize = 128;
-    readonly MetamethodCacheEntry[] metamethodCache = new MetamethodCacheEntry[MetamethodCacheSize];
+
+    // Weak, so a cached lookup does not keep a discarded metatable (and whatever its functions
+    // capture) alive. The array is reallocated at most once per collection.
+    readonly WeakReference<MetamethodCacheEntry[]> metamethodCache = new(null!);
 
     struct MetamethodCacheEntry
     {
@@ -75,6 +81,10 @@ sealed class LuaGlobalState
         builtins ??= LuaBuiltins.CreateAll();
         return builtins[index];
     }
+    LuaTable? lightUserDataMetatable;
+    LuaTable? fileHandleMetatable;
+
+    internal LuaTable FileHandleMetatable => fileHandleMetatable ??= FileHandle.CreateMetatable();
 
     public static LuaGlobalState Create(LuaPlatform? platform = null)
     {
@@ -86,7 +96,6 @@ sealed class LuaGlobalState
     {
         mainState = new(this);
         environment = new();
-        envUpValue = UpValue.Closed(environment);
         registry[ModuleLibrary.LoadedKeyForRegistry] = new LuaTable(0, 8);
         registry[ModuleLibrary.PreloadKeyForRegistry] = new LuaTable(0, 8);
         Platform = platform;
@@ -109,6 +118,7 @@ sealed class LuaGlobalState
             LuaValueType.Fixed64Angle => fixed64AngleMetatable,
             LuaValueType.Fixed64Euler => fixed64EulerMetatable,
 #endif
+            LuaValueType.LightUserData => lightUserDataMetatable,
             LuaValueType.UserData => value.UnsafeRead<ILuaUserData>().Metatable,
             // UnsafeRead here just gets you down to the object inside the UserDataObject, which is not what we want
             LuaValueType.UserData2 => Unsafe.As<object, UserDataObject>(ref Unsafe.AsRef(in value.referenceValue)!).Metatable,
@@ -131,7 +141,12 @@ sealed class LuaGlobalState
         out LuaValue result
     )
     {
-        var cache = metamethodCache;
+        if (!metamethodCache.TryGetTarget(out var cache))
+        {
+            cache = new MetamethodCacheEntry[MetamethodCacheSize];
+            metamethodCache.SetTarget(cache);
+        }
+
         var key = unchecked(RuntimeHelpers.GetHashCode(metatable) ^ methodName.GetHashCode());
         ref var entry = ref cache[key & (cache.Length - 1)];
         if (
@@ -193,6 +208,9 @@ sealed class LuaGlobalState
                 fixed64EulerMetatable = metatable;
                 break;
 #endif
+            case LuaValueType.LightUserData:
+                lightUserDataMetatable = metatable;
+                break;
             case LuaValueType.UserData:
                 value.UnsafeRead<ILuaUserData>().Metatable = metatable;
                 break;

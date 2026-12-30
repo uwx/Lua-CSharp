@@ -1,4 +1,3 @@
-using System.Globalization;
 using Lua.Internal;
 using Lua.IO;
 
@@ -23,15 +22,15 @@ static class IOHelper
         try
         {
             var stream = await state.GlobalState.Platform.FileSystem.Open(
-                fileName,
+                state.Platform.DecodeText(fileName),
                 fileMode,
                 cancellationToken
             );
 
-            state.Stack.Push(new(new FileHandle(stream)));
+            state.Stack.Push(new(new FileHandle(stream, state.GlobalState.FileHandleMetatable)));
             return 1;
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             if (throwError)
             {
@@ -39,7 +38,7 @@ static class IOHelper
             }
 
             state.Stack.Push(LuaValue.Nil);
-            state.Stack.Push(ex.Message);
+            state.Stack.Push(state.Platform.EncodeText(ex.Message));
             state.Stack.Push(ex.HResult);
             return 3;
         }
@@ -71,7 +70,12 @@ static class IOHelper
                 {
                     using PooledArray<char> fileBuffer = new(64);
                     var span = fileBuffer.AsSpan();
-                    d.TryFormat(span, out var charsWritten, provider: CultureInfo.InvariantCulture);
+                    NumberFormatter.TryFormat(
+                        d,
+                        span,
+                        out var charsWritten,
+                        context.State.Platform.NumberFormat
+                    );
                     await file.WriteAsync(
                         fileBuffer.UnderlyingArray.AsMemory(0, charsWritten),
                         cancellationToken
@@ -88,7 +92,7 @@ static class IOHelper
             context.State.Stack.PopUntil(context.ReturnFrameBase);
             var stack = context.State.Stack;
             stack.Push(LuaValue.Nil);
-            stack.Push(ex.Message);
+            stack.Push(context.State.Platform.EncodeText(ex.Message));
             stack.Push(ex.HResult);
             return 3;
         }
@@ -138,7 +142,7 @@ static class IOHelper
                             stack.Push(number ?? LuaValue.Nil);
                             if (number == null)
                             {
-                                return i + 1;
+                                goto ReadFailed;
                             }
                             break;
                         case "*a":
@@ -151,7 +155,7 @@ static class IOHelper
                             stack.Push(line ?? LuaValue.Nil);
                             if (line == null)
                             {
-                                return i + 1;
+                                goto ReadFailed;
                             }
                             break;
                         case "L":
@@ -160,18 +164,33 @@ static class IOHelper
                             stack.Push(text == null ? LuaValue.Nil : text);
                             if (text == null)
                             {
-                                return i + 1;
+                                goto ReadFailed;
                             }
+                            break;
+                        default:
+                            LuaRuntimeException.BadArgument(
+                                state,
+                                startArgumentIndex + i + 1,
+                                "invalid format"
+                            );
                             break;
                     }
                 }
-                else if (format.TryRead<int>(out var count))
+                else if (format.Type is LuaValueType.Number or LuaValueType.Integer)
                 {
+                    var length = Math.Truncate(format.ReadAsNumber());
+                    if (double.IsNaN(length) || length < 0 || length > int.MaxValue)
+                        LuaRuntimeException.BadArgument(
+                            state,
+                            startArgumentIndex + i + 1,
+                            "invalid count"
+                        );
+                    var count = (int)length;
                     var ret = await file.ReadStringAsync(count, cancellationToken);
                     if (ret == null)
                     {
                         stack.Push(default);
-                        return i + 1;
+                        goto ReadFailed;
                     }
                     else
                     {
@@ -182,7 +201,7 @@ static class IOHelper
                 {
                     LuaRuntimeException.BadArgument(
                         state,
-                        i + 1,
+                        startArgumentIndex + i + 1,
                         ["string", "integer"],
                         format.TypeToString()
                     );
@@ -190,6 +209,14 @@ static class IOHelper
             }
 
             return formats.Length;
+
+            ReadFailed:
+            if (throwError && stack.Get(top).Type == LuaValueType.Nil)
+            {
+                stack.PopUntil(top);
+                return 0;
+            }
+            return stack.Count - top;
         }
         catch (IOException ex)
         {
@@ -200,7 +227,7 @@ static class IOHelper
 
             stack.PopUntil(top);
             stack.Push(LuaValue.Nil);
-            stack.Push(ex.Message);
+            stack.Push(state.Platform.EncodeText(ex.Message));
             stack.Push(ex.HResult);
             return 3;
         }

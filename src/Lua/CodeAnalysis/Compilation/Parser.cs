@@ -114,6 +114,7 @@ class Parser : IPoolNode<Parser>, IDisposable
     {
         Scanner.Buffer.Dispose();
         Scanner = default;
+        Function = null!;
         ActiveVariables.Clear();
         PendingGotos.Clear();
         ActiveLabels.Clear();
@@ -185,8 +186,8 @@ class Parser : IPoolNode<Parser>, IDisposable
             Scanner.SyntaxError("too many syntax levels");
         }
 
+        CheckLimit(Scanner.L.CallCount + 1, MaxCallCount, "Go levels");
         Scanner.L.CallCount++;
-        CheckLimit(Scanner.L.CallCount, MaxCallCount, "Go levels");
         return new(Scanner.L);
     }
 
@@ -1055,7 +1056,7 @@ class Parser : IPoolNode<Parser>, IDisposable
         return e;
     }
 
-    public void Assignment(AssignmentTarget t, int variableCount)
+    public unsafe void Assignment(AssignmentTarget t, int variableCount)
     {
         CheckCondition(t.Description.IsVariable(), "syntax error");
         if (TestNext(','))
@@ -1063,7 +1064,7 @@ class Parser : IPoolNode<Parser>, IDisposable
             var e = SuffixedExpression();
             if (e.Kind != Kind.Indexed)
             {
-                Function.CheckConflict(t, e);
+                Function.CheckConflict(&t, e);
             }
 
             CheckLimit(variableCount + Scanner.L.CallCount, MaxCallCount, "Go levels");
@@ -2046,7 +2047,11 @@ class Parser : IPoolNode<Parser>, IDisposable
         bool useLittleEndian = true
     )
     {
-        DumpState state = new(writer, useLittleEndian ^ BitConverter.IsLittleEndian);
+        DumpState state = new(
+            writer,
+            useLittleEndian ^ BitConverter.IsLittleEndian,
+            prototype.StringMode
+        );
         state.Dump(prototype);
     }
 
@@ -2057,7 +2062,11 @@ class Parser : IPoolNode<Parser>, IDisposable
         return writer.WrittenSpan.ToArray();
     }
 
-    public static Prototype Undump(ReadOnlySpan<byte> span, ReadOnlySpan<char> name)
+    public static Prototype Undump(
+        ReadOnlySpan<byte> span,
+        ReadOnlySpan<char> name,
+        LuaStringMode stringMode = LuaStringMode.Utf16
+    )
     {
         if (name.Length > 0)
         {
@@ -2070,7 +2079,7 @@ class Parser : IPoolNode<Parser>, IDisposable
         }
 
         using var internPool = new StringInternPool(4);
-        UndumpState state = new(span, name, internPool);
+        UndumpState state = new(span, name, internPool, stringMode);
         return state.Undump();
     }
 }

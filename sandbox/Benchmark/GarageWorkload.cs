@@ -3,7 +3,6 @@ using Lua;
 using Lua.Runtime;
 using Lua.Standard;
 
-[Config(typeof(BenchmarkConfig))]
 public class GarageWorkload
 {
     string sourceText = default!;
@@ -13,8 +12,7 @@ public class GarageWorkload
     [GlobalSetup]
     public void GlobalSetup()
     {
-        var filePath = FileHelper.GetAbsolutePath("garage-workload.lua");
-        sourceText = File.ReadAllText(filePath);
+        sourceText = BenchmarkScripts.Read("Workloads/garage-workload.lua");
         state = LuaState.Create();
         state.OpenStandardLibraries();
         closure = state.Load(sourceText, sourceText);

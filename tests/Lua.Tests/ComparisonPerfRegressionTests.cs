@@ -89,13 +89,14 @@ public class ComparisonPerfRegressionTests
             local b = setmetatable({}, mt1)
             local r1 = a == b
             setmetatable(a, mt2)
+            setmetatable(b, mt2)
             local r2 = a == b
             return r1, r2
             """
         );
 
         Assert.That(result[0].ToBoolean(), Is.False); // mt1.__eq -> false
-        Assert.That(result[1].ToBoolean(), Is.True); // a's new metatable (mt2.__eq) -> true
+        Assert.That(result[1].ToBoolean(), Is.True); // the new shared metatable (mt2.__eq) -> true
     }
 
     [Test]

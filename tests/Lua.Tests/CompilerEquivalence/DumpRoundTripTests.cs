@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using Lua.CodeAnalysis.Compilation;
 using Lua.CodeAnalysis.Compilation.Ast;
 using Lua.Internal;
@@ -261,7 +262,7 @@ public class DumpRoundTripTests
 
     /// <summary>
     /// A format 0 chunk -- what a reader before Milestone 4 both wrote and read -- still loads, and
-    /// reads as having no templates. The fixture is built by hand rather than by mutating a format 1
+    /// reads as having no templates. The fixture is built by hand rather than by mutating a format 2
     /// dump, because format 0 has no template section at all: flipping the header byte on a real
     /// dump would leave those four bytes in the stream, which is a layout no pre-M4 writer produced.
     /// </summary>
@@ -270,39 +271,40 @@ public class DumpRoundTripTests
     {
         var prototype = Prototype.FromBytecode(EmptyChunk(format: 0), "@f0");
 
-        Assert.That(prototype.Code.Length, Is.EqualTo(0));
+        Assert.That(prototype.Code.Length, Is.EqualTo(1));
         Assert.That(prototype.Constants.Length, Is.EqualTo(0));
         Assert.That(prototype.Templates.Length, Is.EqualTo(0));
     }
 
-    /// <summary>Format 1 with an empty pool is the same stream plus a zero template count.</summary>
+    /// <summary>Format 2 with an empty pool is the same stream plus a zero template count.</summary>
     [Test]
-    public void FormatOneChunk_WithNoTemplates_Loads()
+    public void FormatTwoChunk_WithNoTemplates_Loads()
     {
-        var prototype = Prototype.FromBytecode(EmptyChunk(format: 1), "@f1");
+        var prototype = Prototype.FromBytecode(EmptyChunk(format: 2), "@f2");
         Assert.That(prototype.Templates.Length, Is.EqualTo(0));
     }
 
     /// <summary>
     /// An unknown format is rejected at <c>Header.Validate</c>, before any of the body is read --
-    /// which is the property that lets format 1 chunks be shipped to an older reader safely: it
+    /// which is the property that lets format 2 chunks be shipped to an older reader safely: it
     /// says so, rather than misparsing the bytes after the header.
     /// </summary>
-    [Test]
-    public void UnknownFormat_IsRejectedLoudly()
+    [TestCase(1)] // Same layout as format 2, but constants tagged with LuaValueType.
+    [TestCase(3)]
+    public void UnknownFormat_IsRejectedLoudly(int format)
     {
         // The name is passed without a chunk-name sigil: Undump strips a leading '@'/'=' (they
         // mark "this is a file name" in a Lua chunk name), and this assertion is about the message.
         var exception = Assert.Throws<LuaUndumpException>(
-            () => Prototype.FromBytecode(EmptyChunk(format: 2), "f2")
+            () => Prototype.FromBytecode(EmptyChunk((byte)format), "chunk")
         );
 
-        Assert.That(exception!.Message, Does.Contain("f2"));
+        Assert.That(exception!.Message, Does.Contain("chunk"));
         Assert.That(exception.Message, Does.Contain("incompatible"));
     }
 
     /// <summary>
-    /// The bytes of a minimal empty chunk -- header, one function with no code, constants, children
+    /// The bytes of a minimal empty chunk -- header, one function with only a return and no constants, children
     /// or upvalues, a chunk name, empty debug sections -- in the layout <c>Dump.cs</c> writes. The
     /// only thing that varies with <paramref name="format"/> is whether the four bytes of the
     /// template count are present, which is exactly what the format field means.
@@ -331,13 +333,14 @@ public class DumpRoundTripTests
         Int(0); // line defined
         Int(0); // last line defined
         bytes.Add(0); // parameter count
-        bytes.Add(2); // max stack size
         bytes.Add(0); // has variable arguments
-        Int(0); // code length
+        bytes.Add(2); // max stack size
+        Int(1); // code length
+        Int(Unsafe.BitCast<Instruction, int>(Instruction.Return(0, 1)));
         Int(0); // constants length
         Int(0); // child prototypes length
         Int(0); // upvalues length
-        if (format >= 1)
+        if (format >= 2)
         {
             Int(0); // templates length
         }

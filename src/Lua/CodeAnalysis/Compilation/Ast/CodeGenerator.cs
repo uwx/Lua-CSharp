@@ -93,7 +93,6 @@ static class CodeGenerator
                 LookAheadToken2 = new(0, TkEos),
                 L = l,
                 Source = name,
-                Buffer = new(0),
                 StringPool = internPool,
             }
         );
@@ -114,7 +113,9 @@ static class CodeGenerator
         f.FoldJumps();
         f.FinalizeCaptures();
 
-        return f.Proto.CreatePrototypeAndRelease();
+        var prototype = f.Proto.CreatePrototypeAndRelease(l.Platform.StringMode);
+        f.Release();
+        return prototype;
     }
 
     static void SetLine(Parser p, int line)

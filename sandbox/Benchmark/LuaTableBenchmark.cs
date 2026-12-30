@@ -13,7 +13,6 @@ using Lua;
 /// the array grows and promotes them out of it.</item>
 /// </list>
 /// </summary>
-[Config(typeof(BenchmarkConfig))]
 public class LuaTableBenchmark
 {
     const int N = 4096;

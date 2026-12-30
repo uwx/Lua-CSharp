@@ -84,9 +84,10 @@ sealed class LuaStringAndArrayTableStorage : ILuaTableStorage
 
     public void EnsureArrayCapacityInPlace(int newCapacity) => part.EnsureCapacity(newCapacity);
 
-    public LuaValue RemoveAtArray(int index) => part.RemoveAt(index);
-
-    public void InsertArray(int index, in LuaValue value) => part.Insert(index, value);
+    public bool HoldsKey(in LuaValue key) =>
+        key.Type is LuaValueType.String
+            ? strings.FindSlot(key.ReadAsString()) >= 0
+            : LuaTableArrayPart.TryGetIndex(key, part.Length, out _);
 
     public int HashMapLiveCount => strings.LiveCount;
 
@@ -101,8 +102,8 @@ sealed class LuaStringAndArrayTableStorage : ILuaTableStorage
     {
         if (key.Type is LuaValueType.String)
         {
-            ref var valueRef = ref strings.FindValue(key.ReadAsString(), out var keySlot);
-            if (Unsafe.IsNullRef(ref valueRef))
+            var keySlot = strings.FindSlot(key.ReadAsString());
+            if (keySlot < 0)
             {
                 pair = default;
                 slot = -1;

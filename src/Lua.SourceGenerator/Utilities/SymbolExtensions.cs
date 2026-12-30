@@ -20,47 +20,24 @@ static class SymbolExtensions
             );
     }
 
-    public static IEnumerable<ISymbol> GetAllMembers(
-        this INamedTypeSymbol symbol,
-        bool withoutOverride = true
-    )
+    public static IEnumerable<ISymbol> GetAllMembers(this INamedTypeSymbol symbol)
     {
-        var seen = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
-
-        // Walk base class chain (parent → derived)
-        if (symbol.BaseType != null)
+        // Include overrides at every level, with the most derived declarations first.
+        for (var current = symbol; current != null; current = current.BaseType)
         {
-            foreach (var item in GetAllMembers(symbol.BaseType))
+            foreach (var member in current.GetMembers())
             {
-                if (!withoutOverride || !item.IsOverride)
-                {
-                    seen.Add(item);
-                    yield return item;
-                }
+                yield return member;
             }
         }
 
-        // Walk base interfaces recursively (diamond-deduplicated)
-        foreach (var iface in symbol.AllInterfaces)
+        // Interface declarations come last so a type's own binding replaces them.
+        // AllInterfaces is already transitive and free of duplicates.
+        foreach (var type in symbol.AllInterfaces)
         {
-            foreach (var item in iface.GetMembers())
+            foreach (var member in type.GetMembers())
             {
-                if (seen.Add(item))
-                {
-                    yield return item;
-                }
-            }
-        }
-
-        // Own members last so they shadow base members with the same name
-        foreach (var item in symbol.GetMembers())
-        {
-            if (!withoutOverride || !item.IsOverride)
-            {
-                if (seen.Add(item))
-                {
-                    yield return item;
-                }
+                yield return member;
             }
         }
     }

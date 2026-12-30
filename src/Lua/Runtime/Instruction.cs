@@ -293,7 +293,10 @@ func createAx(op opCode, a int) instruction { return instruction(op)<<posOp | in
     public override string ToString()
     {
         var op = OpCode;
-        var s = OpNames[(byte)op];
+        var index = (byte)op;
+        if ((uint)index >= (uint)OpNames.Length)
+            return $"TRAP {index}";
+        var s = OpNames[index];
         switch (OpMode(op))
         {
             case IABC:
@@ -1023,13 +1026,13 @@ func createAx(op opCode, a int) instruction { return instruction(op)<<posOp | in
     /// <summary>
     /// R(A) := closure(KPROTO[Bx])
     /// </summary>
-    public static Instruction Closure(byte a, int sBx)
+    public static Instruction Closure(byte a, int bx)
     {
         return new()
         {
             OpCode = OpCode.Closure,
             A = a,
-            SBx = sBx,
+            Bx = bx,
         };
     }
 

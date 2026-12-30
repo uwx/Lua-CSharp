@@ -1,5 +1,3 @@
-using System.Runtime.CompilerServices;
-using Lua.Internal.CompilerServices;
 using Lua.Runtime;
 
 namespace Lua.Standard;
@@ -30,7 +28,7 @@ public sealed class CoroutineLibrary
     )
     {
         var arg0 = context.GetArgument<LuaFunction>(0);
-        return new(context.Return(LuaState.CreateCoroutine(context.State.GlobalState, arg0, true)));
+        return new(context.Return(context.State.CreateCoroutine(arg0, true)));
     }
 
     public ValueTask<int> Resume(
@@ -82,47 +80,17 @@ public sealed class CoroutineLibrary
     )
     {
         var arg0 = context.GetArgument<LuaFunction>(0);
-        var state = LuaState.CreateCoroutine(context.State.GlobalState, arg0, false);
+        var state = context.State.CreateCoroutine(arg0, false);
         return new(context.Return(new CSharpClosure("wrap", [state], WrapResume)));
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
-    static async ValueTask<int> WrapResume(
+    static ValueTask<int> WrapResume(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
     )
     {
         var state = context.GetCsClosure()!.UpValues[0].Read<LuaState>();
-        if (!state.IsCoroutine)
-        {
-            return await state.ResumeAsync(context, cancellationToken);
-        }
-
-        var stack = context.State.Stack;
-        var frameBase = stack.Count;
-        context.State.PushCallStackFrame(
-            new()
-            {
-                Base = frameBase,
-                ReturnBase = context.ReturnFrameBase,
-                VariableArgumentCount = 0,
-                Function = state.CoroutineFunction!,
-            }
-        );
-        try
-        {
-            await state.ResumeAsync(context, cancellationToken);
-            var result = context.GetReturnBuffer(
-                context.State.Stack.Count - context.ReturnFrameBase
-            );
-            result[1..].CopyTo(result);
-            context.State.Stack.Pop();
-            return result.Length - 1;
-        }
-        finally
-        {
-            context.State.PopCallStackFrame();
-        }
+        return state.ResumeWrappedAsync(context, cancellationToken);
     }
 
     public ValueTask<int> Yield(

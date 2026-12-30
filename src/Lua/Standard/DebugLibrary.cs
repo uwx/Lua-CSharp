@@ -1,4 +1,4 @@
-﻿using System.Runtime.CompilerServices;
+using System.Runtime.CompilerServices;
 using Lua.Internal;
 using Lua.Internal.CompilerServices;
 using Lua.Runtime;
@@ -8,6 +8,8 @@ namespace Lua.Standard;
 public sealed class DebugLibrary
 {
     public static readonly DebugLibrary Instance = new();
+    static readonly ConditionalWeakTable<UpValue, object> upValueIds = new();
+    static readonly ConditionalWeakTable<LuaValue[], object[]> csUpValueIds = new();
 
     public DebugLibrary()
     {
@@ -70,7 +72,7 @@ public sealed class DebugLibrary
             if (frameVariableArgumentCount > 0 && index < frameVariableArgumentCount)
             {
                 name = "(*vararg)";
-                return ref state.Stack.Get(frame.Base - frameVariableArgumentCount + index);
+                return ref state.GetLocalReference(frame.Base - frameVariableArgumentCount + index);
             }
 
             name = null;
@@ -90,9 +92,9 @@ public sealed class DebugLibrary
                 var nextFrameBase = closure.Proto.Code[currentPc].OpCode
                     is OpCode.Call
                         or OpCode.TailCall
-                    ? nextFrame.Base - 1
-                    : nextFrame.Base;
-                if (nextFrameBase - 1 < frameBase + index)
+                    ? nextFrame.ReturnBase
+                    : nextFrame.Base - nextFrame.VariableArgumentCount;
+                if (index >= nextFrameBase - frameBase)
                 {
                     name = null;
                     return ref Unsafe.NullRef<LuaValue>();
@@ -116,15 +118,18 @@ public sealed class DebugLibrary
                 if (localId == 0)
                 {
                     name = l.Name;
-                    return ref state.Stack.Get(frameBase + index);
+                    return ref state.GetLocalReference(frameBase + index);
                 }
             }
         }
         else
         {
-            var nextFrameBase = level != 0 ? callStack[^level].Base : state.Stack.Count;
+            var nextFrameBase =
+                level != 0
+                    ? callStack[^level].Base - callStack[^level].VariableArgumentCount
+                    : state.Stack.Count;
 
-            if (nextFrameBase - 1 < frameBase + index)
+            if (index >= nextFrameBase - frameBase)
             {
                 name = null;
                 return ref Unsafe.NullRef<LuaValue>();
@@ -132,7 +137,7 @@ public sealed class DebugLibrary
         }
 
         name = "(*temporary)";
-        return ref state.Stack.Get(frameBase + index);
+        return ref state.GetLocalReference(frameBase + index);
     }
 
     public ValueTask<int> GetLocal(
@@ -144,10 +149,11 @@ public sealed class DebugLibrary
         {
             if (function is LuaClosure closure)
             {
-                var paramCount = closure.Proto.ParameterCount;
+                var locals = closure.Proto.LocalVariables;
+                var paramCount = Math.Min(closure.Proto.ParameterCount, locals.Length);
                 if (0 <= index && index < paramCount)
                 {
-                    return closure.Proto.LocalVariables[index].Name;
+                    return locals[index].Name;
                 }
             }
 
@@ -156,13 +162,23 @@ public sealed class DebugLibrary
 
         var state = GetLuaThread(context, out var argOffset);
 
-        var index = context.GetArgument<int>(argOffset + 1);
+        var index = context.GetIntegerArgument(argOffset + 1);
         if (context.GetArgument(argOffset).TryReadFunction(out var f))
         {
             return new(context.Return(GetParam(f, index - 1)));
         }
 
-        var level = context.GetArgument<int>(argOffset);
+        var level = context.GetIntegerArgument(argOffset);
+
+        var discarded = state.GetNativeTailCaller().Prototype != null;
+        if (discarded && level == 1)
+        {
+            // The discarded caller's registers are gone, so it has no readable locals.
+            return new(context.Return(LuaValue.Nil));
+        }
+
+        if (discarded && level > 1)
+            level--;
 
         if (level < 0 || level >= state.GetCallStackFrames().Length)
         {
@@ -186,8 +202,18 @@ public sealed class DebugLibrary
         var state = GetLuaThread(context, out var argOffset);
 
         var value = context.GetArgument(argOffset + 2);
-        var index = context.GetArgument<int>(argOffset + 1);
-        var level = context.GetArgument<int>(argOffset);
+        var index = context.GetIntegerArgument(argOffset + 1);
+        var level = context.GetIntegerArgument(argOffset);
+
+        var discarded = state.GetNativeTailCaller().Prototype != null;
+        if (discarded && level == 1)
+        {
+            // The discarded caller's registers are gone, so it has no writable locals.
+            return new(context.Return(LuaValue.Nil));
+        }
+
+        if (discarded && level > 1)
+            level--;
 
         if (level < 0 || level >= state.GetCallStackFrames().Length)
         {
@@ -210,7 +236,7 @@ public sealed class DebugLibrary
     )
     {
         var func = context.GetArgument<LuaFunction>(0);
-        var index = context.GetArgument<int>(1) - 1;
+        var index = context.GetIntegerArgument(1) - 1;
         if (func is not LuaClosure closure)
         {
             if (func is CSharpClosure csClosure)
@@ -246,7 +272,7 @@ public sealed class DebugLibrary
     )
     {
         var func = context.GetArgument<LuaFunction>(0);
-        var index = context.GetArgument<int>(1) - 1;
+        var index = context.GetIntegerArgument(1) - 1;
         var value = context.GetArgument(2);
         if (func is not LuaClosure closure)
         {
@@ -266,7 +292,7 @@ public sealed class DebugLibrary
         {
             // Mutable span: a by-value slot stores the value inline, so writing through the
             // read-only view would only update a copy.
-            var upValues = closure.GetUpValuesSpan();
+            var upValues = closure.UpValues;
             var descriptions = closure.Proto.UpValues;
             if (index < 0 || index >= descriptions.Length)
             {
@@ -369,38 +395,28 @@ public sealed class DebugLibrary
         var state = GetLuaThread(context, out var argOffset);
 
         var message = context.GetArgumentOrDefault(argOffset);
-        var level = context.GetArgumentOrDefault(argOffset + 1, argOffset == 0 ? 1 : 0);
-
-        if (message.Type is not (LuaValueType.Nil or LuaValueType.String or LuaValueType.Number))
+        if (message.Type is not (LuaValueType.Nil or LuaValueType.String or LuaValueType.Number or LuaValueType.Integer))
         {
             return new(context.Return(message));
         }
 
-        if (level < 0)
-        {
-            return new(context.Return(LuaValue.Nil));
-        }
+        var level =
+            context.HasArgument(argOffset + 1) ? context.GetIntegerArgument(argOffset + 1)
+            : state == context.State ? 1
+            : 0;
 
-        if (state is { IsCoroutine: true, LuaTraceback: { } traceback })
-        {
-            return new(context.Return(traceback.ToString(level)));
-        }
-
-        var callStack = state.GetCallStackFrames();
-        if (callStack.Length == 0)
-        {
-            return new(context.Return("stack traceback:"));
-        }
-
-        var skipCount = Math.Min(Math.Max(level - 1, 0), callStack.Length - 1);
-        var frames = callStack[..^skipCount];
+        ReadOnlySpan<CallStackFrame> frames =
+            level < 0 ? []
+            : state is { IsCoroutine: true, LuaTraceback: { } traceback } ? traceback.StackFrames
+            : state.GetCallStackFrames();
         return new(
             context.Return(
                 Runtime.Traceback.CreateTracebackMessage(
                     context.GlobalState,
                     frames,
                     message,
-                    level == 1 ? 1 : 0
+                    level,
+                    abbreviate: true
                 )
             )
         );
@@ -414,28 +430,56 @@ public sealed class DebugLibrary
         return new(context.Return(context.GlobalState.Registry));
     }
 
+    static LuaFunction CheckUpValue(
+        in LuaFunctionExecutionContext context,
+        int functionIndex,
+        int upValueIndex,
+        out int index
+    )
+    {
+        index = context.GetIntegerArgument(upValueIndex);
+        var function = context.GetArgument<LuaFunction>(functionIndex);
+        var count = function switch
+        {
+            LuaClosure closure => closure.UpValues.Length,
+            CSharpClosure closure => closure.UpValues.Length,
+            _ => 0,
+        };
+        if (index <= 0 || index > count)
+            context.ThrowBadArgument(upValueIndex + 1, "invalid upvalue index");
+        return function;
+    }
+
     public ValueTask<int> UpValueId(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
     )
     {
-        var n1 = context.GetArgument<int>(1);
-        var f1 = context.GetArgument<LuaFunction>(0);
+        var function = CheckUpValue(context, 0, 1, out var index);
 
-        if (f1 is not LuaClosure closure)
+        if (function is LuaClosure closure)
         {
-            return new(context.Return(LuaValue.Nil));
+            var identity = upValueIds.GetValue(
+                // A by-value slot has no identity of its own; give it a cell so repeated calls
+                // (and upvaluejoin) agree on one.
+                closure.UpValues[index - 1].EnsureCell(),
+                static _ => new object()
+            );
+            return new(context.Return(LuaValue.FromObject(identity)));
         }
 
-        var upValues = closure.GetUpValuesSpan();
-        if (n1 <= 0 || n1 > upValues.Length)
-        {
-            return new(context.Return(LuaValue.Nil));
-        }
-
-        // A by-value slot has no identity of its own; give it a cell so repeated calls
-        // (and upvaluejoin) agree on one.
-        return new(context.Return(LuaValue.FromObject(upValues[n1 - 1].EnsureCell())));
+        var csClosure = (CSharpClosure)function;
+        var identities = csUpValueIds.GetValue(
+            csClosure.UpValues,
+            static values =>
+            {
+                var result = new object[values.Length];
+                for (var i = 0; i < result.Length; i++)
+                    result[i] = new object();
+                return result;
+            }
+        );
+        return new(context.Return(LuaValue.FromObject(identities[index - 1])));
     }
 
     public ValueTask<int> UpValueJoin(
@@ -443,32 +487,20 @@ public sealed class DebugLibrary
         CancellationToken cancellationToken
     )
     {
-        var n2 = context.GetArgument<int>(3);
-        var f2 = context.GetArgument<LuaFunction>(2);
-        var n1 = context.GetArgument<int>(1);
-        var f1 = context.GetArgument<LuaFunction>(0);
+        var f1 = CheckUpValue(context, 0, 1, out var n1);
+        var f2 = CheckUpValue(context, 2, 3, out var n2);
 
-        if (f1 is not LuaClosure closure1 || f2 is not LuaClosure closure2)
-        {
-            return new(context.Return(LuaValue.Nil));
-        }
+        if (f1 is not LuaClosure)
+            context.ThrowBadArgument(1, "Lua function expected");
+        if (f2 is not LuaClosure)
+            context.ThrowBadArgument(3, "Lua function expected");
 
-        var upValues1 = closure1.GetUpValuesSpan();
-        var upValues2 = closure2.GetUpValuesSpan();
-        if (n1 <= 0 || n1 > upValues1.Length)
-        {
-            context.ThrowBadArgument(1, "invalid upvalue index");
-        }
-
-        if (n2 < 0 || n2 > upValues2.Length)
-        {
-            context.ThrowBadArgument(3, "invalid upvalue index");
-        }
-
+        var upValues1 = ((LuaClosure)f1).UpValues;
+        var upValues2 = ((LuaClosure)f2).UpValues;
         // Joining must share: promote a by-value source to a cell before copying the slot.
         upValues2[n2 - 1].EnsureCell();
         upValues1[n1 - 1] = upValues2[n2 - 1];
-        return new(0);
+        return new(context.Return());
     }
 
     //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
@@ -479,41 +511,52 @@ public sealed class DebugLibrary
     {
         var state = GetLuaThread(context, out var argOffset);
         var hook = context.GetArgumentOrDefault<LuaFunction?>(argOffset);
-        var mask = context.GetArgumentOrDefault<string?>(argOffset + 1) ?? "";
-        var count = context.GetArgumentOrDefault<int>(argOffset + 2);
-        state.SetHook(hook, mask, count);
         if (hook is null)
         {
-            return 0;
+            state.SetHookFromLua(null, "", 0);
+            return context.Return();
         }
+        var mask = context.GetStringArgument(argOffset + 1);
+        var count = context.HasArgument(argOffset + 2)
+            ? context.GetIntegerArgument(argOffset + 2)
+            : 0;
+        state.SetHookFromLua(hook, mask, count);
 
-        if (state.IsReturnHookEnabled && context.State == state)
+        // Re-arming a hook must not dispatch another hook while its callback is running.
+        if (state.IsReturnHookEnabled && context.State == state && !state.IsInHook)
         {
             var stack = state.Stack;
             var top = stack.Count;
             stack.Push("return");
             stack.Push(LuaValue.Nil);
             context.State.IsInHook = true;
-            var frame = context.State.CreateCallStackFrame(hook, 2, top, 0);
-            context.State.PushCallStackFrame(frame);
-            LuaFunctionExecutionContext funcContext = new()
-            {
-                State = context.State,
-                ArgumentCount = stack.Count - frame.Base,
-                ReturnFrameBase = frame.ReturnBase,
-            };
+            context.State.NonYieldableCallCount++;
+            var framePushed = false;
             try
             {
+                var frame = context.State.CreateCallStackFrame(hook, 2, top, 0);
+                context.State.PushCallStackFrame(frame);
+                framePushed = true;
+                LuaFunctionExecutionContext funcContext = new()
+                {
+                    State = context.State,
+                    ArgumentCount = stack.Count - frame.Base,
+                    ReturnFrameBase = frame.ReturnBase,
+                };
                 await hook.Func(funcContext, cancellationToken);
             }
             finally
             {
+                context.State.NonYieldableCallCount--;
                 context.State.IsInHook = false;
-                context.State.PopCallStackFrameWithStackPop();
+                if (framePushed)
+                {
+                    context.State.PopCallStackFrameWithStackPop();
+                }
             }
         }
 
-        return 0;
+        return context.Return();
     }
 
     public ValueTask<int> GetHook(
@@ -522,17 +565,12 @@ public sealed class DebugLibrary
     )
     {
         var state = GetLuaThread(context, out _);
-        if (state.Hook is null)
-        {
-            return new(context.Return(LuaValue.Nil, LuaValue.Nil, LuaValue.Nil));
-        }
-
         return new(
             context.Return(
-                state.Hook,
-                (state.IsCallHookEnabled ? "c" : "")
-                    + (state.IsReturnHookEnabled ? "r" : "")
-                    + (state.IsLineHookEnabled ? "l" : ""),
+                state.Hook is null ? LuaValue.Nil : state.Hook,
+                ((state.HookMask & 1) != 0 ? "c" : "")
+                    + ((state.HookMask & 2) != 0 ? "r" : "")
+                    + ((state.HookMask & 4) != 0 ? "l" : ""),
                 state.BaseHookCount
             )
         );
@@ -543,55 +581,77 @@ public sealed class DebugLibrary
         CancellationToken cancellationToken
     )
     {
-        // return new(0);
         var state = GetLuaThread(context, out var argOffset);
         var what = context.GetArgumentOrDefault(argOffset + 1, "flnStu");
-        CallStackFrame? previousFrame = null;
-        CallStackFrame? currentFrame = null;
-        var pc = 0;
         var arg1 = context.GetArgument(argOffset);
 
-        if (arg1.TryReadFunction(out var functionToInspect))
+        arg1.TryReadFunction(out var functionToInspect);
+        Prototype? prototype = null;
+        int? pc = null;
+        var isTailCall = false;
+        (Prototype? Prototype, int Pc) caller = default;
+
+        if (functionToInspect == null)
         {
-            // what = ">" + what;
-        }
-        else if (arg1.TryReadNumber(out _))
-        {
-            var level = context.GetArgument<int>(argOffset) + 1;
+            if (!arg1.TryReadDouble(out _))
+                context.ThrowBadArgument(argOffset, "function or level expected");
+            var level = context.GetIntegerArgument(argOffset);
 
             var callStack = state.GetCallStackFrames();
-
-            if (level <= 0 || level > callStack.Length)
+            var tailCaller = state.GetNativeTailCaller();
+            var discarded = tailCaller.Prototype != null;
+            if ((uint)level >= (uint)(callStack.Length + (discarded ? 1 : 0)))
             {
                 return new(context.Return(LuaValue.Nil));
             }
 
-            currentFrame = state.GetCallStackFrames()[^level];
-            previousFrame = level + 1 <= callStack.Length ? callStack[^(level + 1)] : null;
-            if (level != 1)
+            // Level 1 uses the native frame's slot to describe the discarded Lua caller.
+            var synthetic = discarded && level == 1;
+            var index = callStack.Length - 1 - level;
+            if (discarded && level > 0)
+                index++;
+            ref readonly var frame = ref callStack[index];
+            if (synthetic)
             {
-                pc = state.GetCallStackFrames()[^(level - 1)].CallerInstructionIndex;
+                prototype = tailCaller.Prototype;
+                pc = tailCaller.Pc;
+                isTailCall = tailCaller.IsTailCall;
+            }
+            else
+            {
+                functionToInspect = frame.Function;
+                pc = index + 1 < callStack.Length ? callStack[index + 1].CallerInstructionIndex : 0;
+                isTailCall = frame.IsTailCall;
             }
 
-            functionToInspect = currentFrame.Value.Function;
-        }
-        else
-        {
-            context.ThrowBadArgument(argOffset, "function or level expected");
+            if (discarded && level == 0)
+            {
+                caller = (tailCaller.Prototype, tailCaller.Pc);
+                isTailCall = false;
+            }
+            else if (index > 0 && !(synthetic && isTailCall))
+            {
+                caller = (
+                    (callStack[index - 1].Function as LuaClosure)?.Proto,
+                    frame.CallerInstructionIndex
+                );
+            }
         }
 
+        prototype ??= (functionToInspect as LuaClosure)?.Proto;
         using var debug = LuaDebug.Create(
             context.GlobalState,
-            previousFrame,
-            currentFrame,
             functionToInspect,
+            prototype,
             pc,
+            isTailCall,
+            caller,
             what,
             out var isValid
         );
         if (!isValid)
         {
-            context.ThrowBadArgument(argOffset + 1, "invalid option");
+            context.ThrowBadArgument(argOffset + 2, "invalid option");
         }
 
         LuaTable table = new(0, 1);
@@ -630,21 +690,18 @@ public sealed class DebugLibrary
 
         if (what.Contains('f'))
         {
-            table["func"] = functionToInspect;
+            // A discarded caller's closure is released, so only its prototype-based fields remain.
+            table["func"] = functionToInspect is { } inspectedFunction
+                ? inspectedFunction
+                : LuaValue.Nil;
         }
 
-        if (what.Contains('L'))
+        if (what.Contains('L') && prototype is not null)
         {
-            if (functionToInspect is LuaClosure closure)
-            {
-                LuaTable activeLines = new(0, 8);
-                foreach (var line in closure.Proto.LineInfo)
-                {
-                    activeLines[line] = true;
-                }
-
-                table["activelines"] = activeLines;
-            }
+            LuaTable activeLines = new(0, 8);
+            foreach (var line in prototype.LineInfo)
+                activeLines[line] = true;
+            table["activelines"] = activeLines;
         }
 
         return new(context.Return(table));

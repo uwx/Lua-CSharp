@@ -26,29 +26,112 @@ public sealed class TableLibrary
 
     public readonly LibraryFunction[] Functions;
 
-    public static ValueTask<int> Concat(
+    static long ToInteger(double value)
+    {
+#if !NET10_0_OR_GREATER
+        // Match .NET 10's saturating conversion on the older targets as well.
+        if (double.IsNaN(value))
+            return 0;
+        if (value >= long.MaxValue)
+            return long.MaxValue;
+        if (value <= long.MinValue)
+            return long.MinValue;
+#endif
+        return (long)value;
+    }
+
+    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    static async ValueTask<int> GetLengthAsync(
+        LuaState state,
+        LuaTable table,
+        CancellationToken cancellationToken
+    )
+    {
+        LuaValue value = table;
+        if (!value.TryGetMetamethod(state.GlobalState, Metamethods.Len, out _))
+        {
+            return table.ArrayLength;
+        }
+
+        LuaValue result;
+        state.NonYieldableCallCount++;
+        try
+        {
+            result = await LuaVirtualMachine.ExecuteUnaryOperationMetaMethod(
+                state,
+                value,
+                OpCode.Len,
+                cancellationToken,
+                isHostCall: false
+            );
+        }
+        finally
+        {
+            state.NonYieldableCallCount--;
+        }
+        if (!result.TryReadDouble(out var length))
+        {
+            throw new LuaRuntimeException(state, "object length is not a number");
+        }
+
+        if (double.IsNaN(length) || length < int.MinValue || length > int.MaxValue)
+        {
+            throw new LuaRuntimeException(state, "object length is out of range");
+        }
+
+        return (int)length;
+    }
+
+    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    public static async ValueTask<int> Concat(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
     )
     {
         var arg0 = context.GetArgument<LuaTable>(0);
-        var arg1 = context.HasArgument(1) ? context.GetArgument<string>(1) : "";
-        var arg2 = context.HasArgument(2) ? (long)context.GetArgument<double>(2) : 1;
-        var arg3 = context.HasArgument(3) ? (long)context.GetArgument<double>(3) : arg0.ArrayLength;
+        var arg1 = context.HasArgument(1) ? context.GetStringArgument(1) : "";
+        var arg2 = context.HasArgument(2) ? ToInteger(context.GetArgument<double>(2)) : 1;
+        var arg3 = context.HasArgument(3)
+            ? ToInteger(context.GetArgument<double>(3))
+            : await GetLengthAsync(context.State, arg0, cancellationToken);
+
+        if (arg2 > arg3)
+            return context.Return("");
 
         using PooledList<char> builder = new(512);
+        Span<char> numberBuffer = stackalloc char[32];
 
-        for (var i = arg2; i <= arg3; i++)
+        for (var i = arg2; ; i++)
         {
             var value = arg0[i];
 
             if (value.Type is LuaValueType.String)
             {
-                builder.AddRange(value.Read<string>());
+                builder.AddRange(value.ReadAsString());
+            }
+            else if (value.Type is LuaValueType.Integer)
+            {
+                value.ReadAsInt64().TryFormat(numberBuffer, out var written, default, CultureInfo.InvariantCulture);
+                builder.AddRange(numberBuffer[..written]);
             }
             else if (value.Type is LuaValueType.Number)
             {
-                builder.AddRange(value.Read<double>().ToString(CultureInfo.InvariantCulture));
+                var number = value.ReadAsDouble();
+                if (
+                    NumberFormatter.TryFormat(
+                        number,
+                        numberBuffer,
+                        out var written,
+                        context.State.Platform.NumberFormat
+                    )
+                )
+                {
+                    builder.AddRange(numberBuffer[..written]);
+                }
+                else
+                {
+                    builder.AddRange(value.ToLuaString(context.State.Platform.NumberFormat));
+                }
             }
             else
             {
@@ -58,33 +141,38 @@ public sealed class TableLibrary
                 );
             }
 
-            if (i != arg3)
-            {
-                builder.AddRange(arg1);
-            }
+            if (i == arg3)
+                break;
+            builder.AddRange(arg1);
         }
 
-        return new(context.Return(PooledList<char>.AsSpan(builder).ToString()));
+        return context.Return(builder.AsSpan().ToString());
     }
 
-    public static ValueTask<int> Insert(
+    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    public static async ValueTask<int> Insert(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
     )
     {
         var table = context.GetArgument<LuaTable>(0);
 
-        var value = context.HasArgument(2) ? context.GetArgument(2) : context.GetArgument(1);
+        var length = await GetLengthAsync(context.State, table, cancellationToken);
+        if (length == int.MaxValue)
+        {
+            throw new LuaRuntimeException(context.State, "table length is out of range");
+        }
 
-        var pos_arg = context.HasArgument(2)
-            ? context.GetArgument<double>(1)
-            : table.ArrayLength + 1;
-
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 2, pos_arg);
-
-        var pos = (int)pos_arg;
-
-        if (pos <= 0 || pos > table.ArrayLength + 1)
+        if (context.ArgumentCount is not (2 or 3))
+        {
+            throw new LuaRuntimeException(context.State, "wrong number of arguments to 'insert'");
+        }
+        var value = context.ArgumentCount == 3 ? context.GetArgument(2) : context.GetArgument(1);
+        var position =
+            context.ArgumentCount == 3 ? Math.Truncate(context.GetArgument<double>(1)) : length + 1;
+        if (!MathEx.IsFinite(position))
+            LuaRuntimeException.BadArgumentNumberIsNotInteger(context.State, 2);
+        if (context.ArgumentCount == 3 && (position < 1 || position > length + 1))
         {
             throw new LuaRuntimeException(
                 context.State,
@@ -92,8 +180,18 @@ public sealed class TableLibrary
             );
         }
 
-        table.Insert(pos, value);
-        return new(context.Return());
+        // Lua 5.2 uses the logical length but raw element reads and writes.
+        var index = (int)position;
+        if (table.TryInsertWithinArray(index, length, value))
+        {
+            return context.Return();
+        }
+        for (var i = length; i >= index; i--)
+        {
+            table[i + 1] = table[i];
+        }
+        table[index] = value;
+        return context.Return();
     }
 
     public static ValueTask<int> Pack(
@@ -114,24 +212,20 @@ public sealed class TableLibrary
         return new(context.Return(table));
     }
 
-    public static ValueTask<int> Remove(
+    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    public static async ValueTask<int> Remove(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
     )
     {
         var table = context.GetArgument<LuaTable>(0);
-        var n_arg = context.HasArgument(1) ? context.GetArgument<double>(1) : table.ArrayLength;
-
-        LuaRuntimeException.ThrowBadArgumentIfNumberIsNotInteger(context.State, 2, n_arg);
-
-        var n = (int)n_arg;
-
-        if ((!context.HasArgument(1) && n == 0) || n == table.GetArraySpan().Length + 1)
-        {
-            return new(context.Return(LuaValue.Nil));
-        }
-
-        if (n <= 0 || n > table.GetArraySpan().Length)
+        var length = await GetLengthAsync(context.State, table, cancellationToken);
+        var position = context.HasArgument(1)
+            ? Math.Truncate(context.GetArgument<double>(1))
+            : length;
+        if (!MathEx.IsFinite(position))
+            LuaRuntimeException.BadArgumentNumberIsNotInteger(context.State, 2);
+        if (position != length && (position < 1 || position > (long)length + 1))
         {
             throw new LuaRuntimeException(
                 context.State,
@@ -139,54 +233,61 @@ public sealed class TableLibrary
             );
         }
 
-        return new(context.Return(table.RemoveAt(n)));
+        var index = (long)position;
+        if (
+            index >= 1
+            && index <= length
+            && table.TryRemoveWithinArray((int)index, length, out var removed)
+        )
+        {
+            return context.Return(removed);
+        }
+        var value = table[index];
+        for (; index < length; index++)
+        {
+            table[index] = table[index + 1];
+        }
+        table[index] = LuaValue.Nil;
+        return context.Return(value);
     }
 
-    public static ValueTask<int> Sort(
+    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    public static async ValueTask<int> Sort(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
     )
     {
         var table = context.GetArgument<LuaTable>(0);
+
+        var length = await GetLengthAsync(context.State, table, cancellationToken);
         var comparer = context.HasArgument(1) ? context.GetArgument<LuaFunction>(1) : null;
-
-        var length = table.ArrayLength;
-        if (length <= 1)
+        // A __len result can extend beyond the backing array; use raw table keys.
+        if (length > 1)
         {
-            return new(context.Return());
+            context.State.NonYieldableCallCount++;
+            try
+            {
+                await AuxSortAsync(
+                    context.State,
+                    table,
+                    0,
+                    length - 1,
+                    comparer,
+                    cancellationToken
+                );
+            }
+            finally
+            {
+                context.State.NonYieldableCallCount--;
+            }
         }
-
-        var sortTask = AuxSortAsync(
-            context.State,
-            table.GetArrayMemory()[..length],
-            0,
-            length - 1,
-            comparer,
-            cancellationToken
-        );
-        if (sortTask.IsCompletedSuccessfully)
-        {
-            sortTask.GetAwaiter().GetResult();
-            return new(context.Return());
-        }
-
-        return AwaitSortAsync(context, sortTask);
-    }
-
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
-    static async ValueTask<int> AwaitSortAsync(
-        LuaFunctionExecutionContext context,
-        ValueTask sortTask
-    )
-    {
-        await sortTask;
         return context.Return();
     }
 
     //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder))]
     static async ValueTask AuxSortAsync(
         LuaState state,
-        Memory<LuaValue> memory,
+        LuaTable table,
         int lo,
         int up,
         LuaFunction? comparer,
@@ -199,13 +300,13 @@ public sealed class TableLibrary
                 await CompareAsync(
                     state,
                     comparer,
-                    memory.Span[up],
-                    memory.Span[lo],
+                    table.GetIntegerValue(up + 1),
+                    table.GetIntegerValue(lo + 1),
                     cancellationToken
                 )
             )
             {
-                Swap(memory.Span, lo, up);
+                Swap(table, lo, up);
             }
 
             if (up - lo == 1)
@@ -218,25 +319,25 @@ public sealed class TableLibrary
                 await CompareAsync(
                     state,
                     comparer,
-                    memory.Span[pivotIndex],
-                    memory.Span[lo],
+                    table.GetIntegerValue(pivotIndex + 1),
+                    table.GetIntegerValue(lo + 1),
                     cancellationToken
                 )
             )
             {
-                Swap(memory.Span, pivotIndex, lo);
+                Swap(table, pivotIndex, lo);
             }
             else if (
                 await CompareAsync(
                     state,
                     comparer,
-                    memory.Span[up],
-                    memory.Span[pivotIndex],
+                    table.GetIntegerValue(up + 1),
+                    table.GetIntegerValue(pivotIndex + 1),
                     cancellationToken
                 )
             )
             {
-                Swap(memory.Span, pivotIndex, up);
+                Swap(table, pivotIndex, up);
             }
 
             if (up - lo == 2)
@@ -244,14 +345,14 @@ public sealed class TableLibrary
                 return;
             }
 
-            Swap(memory.Span, pivotIndex, up - 1);
-            pivotIndex = await PartitionAsync(state, memory, lo, up, comparer, cancellationToken);
+            Swap(table, pivotIndex, up - 1);
+            pivotIndex = await PartitionAsync(state, table, lo, up, comparer, cancellationToken);
 
             if (pivotIndex - lo < up - pivotIndex)
             {
                 var sortTask = AuxSortAsync(
                     state,
-                    memory,
+                    table,
                     lo,
                     pivotIndex - 1,
                     comparer,
@@ -268,7 +369,7 @@ public sealed class TableLibrary
             {
                 var sortTask = AuxSortAsync(
                     state,
-                    memory,
+                    table,
                     pivotIndex + 1,
                     up,
                     comparer,
@@ -287,20 +388,28 @@ public sealed class TableLibrary
     //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     static async ValueTask<int> PartitionAsync(
         LuaState state,
-        Memory<LuaValue> memory,
+        LuaTable table,
         int lo,
         int up,
         LuaFunction? comparer,
         CancellationToken cancellationToken
     )
     {
-        var pivot = memory.Span[up - 1];
+        var pivot = table.GetIntegerValue(up);
         var i = lo;
         var j = up - 1;
 
         while (true)
         {
-            while (await CompareAsync(state, comparer, memory.Span[++i], pivot, cancellationToken))
+            while (
+                await CompareAsync(
+                    state,
+                    comparer,
+                    table.GetIntegerValue((++i) + 1),
+                    pivot,
+                    cancellationToken
+                )
+            )
             {
                 if (i == up - 1)
                 {
@@ -308,7 +417,15 @@ public sealed class TableLibrary
                 }
             }
 
-            while (await CompareAsync(state, comparer, pivot, memory.Span[--j], cancellationToken))
+            while (
+                await CompareAsync(
+                    state,
+                    comparer,
+                    pivot,
+                    table.GetIntegerValue((--j) + 1),
+                    cancellationToken
+                )
+            )
             {
                 if (j < i)
                 {
@@ -318,11 +435,11 @@ public sealed class TableLibrary
 
             if (j < i)
             {
-                Swap(memory.Span, up - 1, i);
+                Swap(table, up - 1, i);
                 return i;
             }
 
-            Swap(memory.Span, i, j);
+            Swap(table, i, j);
         }
     }
 
@@ -336,7 +453,7 @@ public sealed class TableLibrary
     {
         if (comparer == null)
         {
-            return state.LessThanAsync(left, right, cancellationToken);
+            return state.LessThanCoreAsync(left, right, cancellationToken);
         }
 
         var stack = state.Stack;
@@ -344,7 +461,7 @@ public sealed class TableLibrary
         stack.Push(left);
         stack.Push(right);
 
-        var runTask = state.RunAsync(comparer, 2, cancellationToken);
+        var runTask = state.RunCoreAsync(comparer, 2, top, cancellationToken);
         if (runTask.IsCompletedSuccessfully)
         {
             var returnCount = runTask.GetAwaiter().GetResult();
@@ -371,30 +488,37 @@ public sealed class TableLibrary
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static void Swap(Span<LuaValue> span, int i, int j)
+    static void Swap(LuaTable table, int i, int j)
     {
-        (span[i], span[j]) = (span[j], span[i]);
+        table.SwapIntegerValues(i + 1, j + 1);
     }
 
-    public static ValueTask<int> Unpack(
+    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    public static async ValueTask<int> Unpack(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
     )
     {
         var arg0 = context.GetArgument<LuaTable>(0);
-        var arg1 = context.HasArgument(1) ? (long)context.GetArgument<double>(1) : 1;
-        var arg2 = context.HasArgument(2) ? (long)context.GetArgument<double>(2) : arg0.ArrayLength;
+        var arg1 = context.HasArgument(1) ? ToInteger(context.GetArgument<double>(1)) : 1;
+        var arg2 = context.HasArgument(2)
+            ? ToInteger(context.GetArgument<double>(2))
+            : await GetLengthAsync(context.State, arg0, cancellationToken);
 
-        var index = 0;
-        arg1 = Math.Min(arg1, arg2 + 1);
-        var count = (int)(arg2 - arg1 + 1);
-        var buffer = context.GetReturnBuffer(count);
-        for (var i = arg1; i <= arg2; i++)
+        if (arg1 > arg2)
+            return context.Return();
+        var distance = unchecked((ulong)arg2 - (ulong)arg1);
+        if (distance >= (ulong)(LuaStack.MaxCapacity - context.ReturnFrameBase))
+            throw new LuaRuntimeException(context.State, "too many results to unpack");
+        var count = (int)distance + 1;
+        try
         {
-            buffer[index] = arg0[i];
-            index++;
+            arg0.CopyIntegerValues(arg1, context.GetReturnBuffer(count));
         }
-
-        return new(index);
+        catch (LuaStackOverflowException)
+        {
+            throw new LuaRuntimeException(context.State, "too many results to unpack");
+        }
+        return count;
     }
 }

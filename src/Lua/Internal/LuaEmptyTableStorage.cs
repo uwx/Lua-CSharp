@@ -33,8 +33,7 @@ sealed class LuaEmptyTableStorage : ILuaTableStorage
     public Memory<LuaValue> ArrayMemory => Memory<LuaValue>.Empty;
 
     public void EnsureArrayCapacityInPlace(int newCapacity) => throw new UnreachableException();
-    public LuaValue RemoveAtArray(int index) => throw new UnreachableException();
-    public void InsertArray(int index, in LuaValue value) => throw new UnreachableException();
+    public bool HoldsKey(in LuaValue key) => false;
 
     public int HashMapLiveCount => 0;
 

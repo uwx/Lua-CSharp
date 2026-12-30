@@ -9,6 +9,14 @@ static class MathEx
 {
     const ulong PositiveInfinityBits = 0x7FF0_0000_0000_0000;
 
+    public const int ArrayMexLength = 0x7FFFFFC7;
+
+    const long DBL_EXP_MASK = 0x7ff0000000000000L;
+    const int DBL_MANT_BITS = 52;
+    const long DBL_SGN_MASK = -1 - 0x7fffffffffffffffL;
+    const long DBL_MANT_MASK = 0x000fffffffffffffL;
+    const long DBL_EXP_CLR_MASK = DBL_SGN_MASK | DBL_MANT_MASK;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsInteger(double d)
     {
@@ -40,8 +48,6 @@ static class MathEx
     }
 #endif
 
-    public const int ArrayMexLength = 0x7FFFFFC7;
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int NewArrayCapacity(int size)
     {
@@ -53,12 +59,6 @@ static class MathEx
 
         return newSize;
     }
-
-    const long DBL_EXP_MASK = 0x7ff0000000000000L;
-    const int DBL_MANT_BITS = 52;
-    const long DBL_SGN_MASK = -1 - 0x7fffffffffffffffL;
-    const long DBL_MANT_MASK = 0x000fffffffffffffL;
-    const long DBL_EXP_CLR_MASK = DBL_SGN_MASK | DBL_MANT_MASK;
 
     public static (double m, int e) Frexp(double d)
     {
@@ -90,9 +90,39 @@ static class MathEx
         return (d, e);
     }
 
-    public static (int i, double f) Modf(double d)
+    public static double ScaleB(double value, int exponent)
     {
-        return ((int)Math.Truncate(d), d % 1.0);
+#if NET6_0_OR_GREATER
+        return Math.ScaleB(value, exponent);
+#else
+        if (value == 0 || !IsFinite(value))
+            return value;
+        var (mantissa, originalExponent) = Frexp(value);
+        var scaledExponent = (long)originalExponent + exponent;
+        if (scaledExponent > 1024)
+            return mantissa * double.PositiveInfinity;
+        if (scaledExponent < -1074)
+            return mantissa * 0.0;
+        if (scaledExponent == 1024)
+            return (mantissa * 2) * Math.Pow(2, 1023);
+        // Keep the first multiplication normal so subnormals round only once.
+        if (scaledExponent < -1021)
+            return (mantissa * Math.Pow(2, scaledExponent + 53)) * (1.0 / 9007199254740992.0);
+        return mantissa * Math.Pow(2, scaledExponent);
+#endif
+    }
+
+    public static (double i, double f) Modf(double d)
+    {
+        var integral = Math.Truncate(d);
+        var fractional = d - integral;
+        if (fractional == 0 || double.IsInfinity(d))
+        {
+            fractional = BitConverter.Int64BitsToDouble(
+                BitConverter.DoubleToInt64Bits(d) & long.MinValue
+            );
+        }
+        return (integral, fractional);
     }
 
     /// <summary>

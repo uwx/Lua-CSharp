@@ -27,12 +27,13 @@ MoonSharpは多くの場合で十分な速度を発揮しますが、設計上�
 * try-catchによる例外処理のサポート
 * 最新のC#を活用したハイパフォーマンスな実装
 * Unityサポート(Mono/IL2CPPの両方で動作)
+* オプションの[C#デバッガーとDAP接続サーバー](docs/debugger.md)
 
 ## インストール
 
 ### NuGet packages
 
-Lua-CSharpを利用するには.NET Standard2.1以上が必要です。パッケージはNuGetから入手できます。
+Lua-CSharpを利用するには.NET 11以上が必要です。パッケージはNuGetから入手できます。
 
 ### .NET CLI
 
@@ -161,10 +162,7 @@ var results = await state.DoStringAsync("return math.pi");
 Console.WriteLine(results[0]); // 3.141592653589793
 ```
 
-標準ライブラリについては[Lua公式のマニュアル](https://www.lua.org/manual/5.2/manual.html#6)を参照してください。
-
-> [!WARNING]
-> Lua-CSharpは標準ライブラリの全ての関数をサポートしているわけではありません。詳細は[互換性](#互換性)の項目を参照してください。
+各APIの引数・戻り値、Lua 5.2公式リファレンスへのリンク、実装上の違いと理由は[標準ライブラリAPIリファレンス（英語）](docs/stdlib/README.md)を参照してください。未対応APIと現在の制限も記載しています。言語・ライブラリの完全な仕様は[Lua公式のマニュアル](https://www.lua.org/manual/5.2/manual.html#6)を参照してください。
 
 ## 関数
 
@@ -310,6 +308,20 @@ print "goodbye!"
 
 ![img](docs/img1.png)
 
+## デバッグフック
+
+`state.SetHook(hook, mask, count)`で、そのLuaスレッドにフックを設定できます。`mask`には`c`（呼び出し）、`r`（戻り）、`l`（行）を組み合わせます。正の`count`を指定すると、空のmaskでも命令数に応じたイベントが有効になります。コールバックにはイベント名と行番号（行イベント以外では`nil`）が渡されます。`false`を含む戻り値は無視されます。`state.SetHook(null, "")`でフックを解除できます。
+
+フック内で`SetHook`を呼び、自身を置き換えたり解除したり、間隔を変更したりできます。設定時に命令カウンターがリセットされ、その後のcountイベントは新しい間隔を使います。コールバックの実行中は、そこから同じスレッドで呼び出したLuaコードも含め、そのスレッドのフックは再帰的に発火しません。
+
+`CreateThread`、`CreateCoroutine`、`coroutine.create`、`coroutine.wrap`で子を作ると、作成元のホストフック設定がコピーされます。子の命令カウンターは初期値から始まり、同じコールバックに子自身の`context.State`が渡されます。実行中のスレッドを調べたり再設定したりする場合は、このstateを使ってください。親と子の設定は独立しており、作成後の変更は既存の子へ反映されません。フック設定前に作成した子にも後から反映されません。フックの再入抑制もスレッドごとに独立するため、親のフック内で作成した子ではフックが発火できます。Lua側の`debug.sethook`のコールバックは[Lua 5.2](https://www.lua.org/source/5.2/ldblib.c.html#hookf)と同様にスレッド固有です。子はmask/countの情報を引き継ぎますが、親のLuaコールバックを呼びません。また、`debug.sethook`を公開すると、スクリプトからホストフックを置き換えたり解除したりできます。
+
+countイベントが数えるのは[Lua 5.2](https://www.lua.org/manual/5.2/manual.html#lua_sethook)と同様にLuaの命令です。C#ホスト関数自体の実行中や、そのawait中には発火しません。ホスト関数からLuaを呼び出した場合は、そのLua命令によって発火できます。そのため、フックで確認するタイムアウトでは、実行中のC#関数を強制中断できません。長時間動くホスト関数では、渡された`CancellationToken`を確認するか、キャンセル可能な処理に渡してください。フックからの例外やキャンセルをホスト側で捕捉した後も、同じstateの次の実行ではフックが動作します。
+
+フックによるメモリ使用量の確認は近似的なものです。次のイベントまでに、1つのLua命令やホスト処理が大量のメモリを確保する場合があります。また、`GC.GetTotalMemory(false)`は特定のLua stateの使用量ではなくマネージドヒープの値なので、stateごとの厳密なメモリ上限には使えません。
+
+フックが投げた`LuaRuntimeException`はLuaのエラーとして`pcall`や`coroutine.resume`で捕捉できます。そのため、捕捉できない強制的な実行上限にはなりません。
+
 ## コルーチン
 
 Luaのコルーチンは`LuaState`型で表現されます。
@@ -437,6 +449,15 @@ print(v2.x, v2.y, v2.z)
 
 利用可能でない型に対してはSource Generatorがコンパイルエラーを出力します。
 
+### インスタンスメソッドのバインド
+
+`[LuaObject(BindInstanceMethods = true)]`を指定すると、インスタンスメソッドを
+`obj.Method(...)`で呼び出せます。`local method = obj.Method; method(...)`のように
+取り出した関数も元のオブジェクトを保持し、オブジェクトごとにキャッシュされます。
+このモードでは、渡した引数はすべてメソッドの引数として扱われます。
+staticメソッドとメタメソッドの呼び出し規約は変わりません。
+既定値は`false`で、従来の`obj:Method(...)`または`obj.Method(obj, ...)`を使用します。
+
 ### LuaMetamethod
 
 `[LuaMetamethod]`属性を追加することで、C#のメソッドをLua側で使用されるメタメソッドとして設定することが可能です。
@@ -532,6 +553,14 @@ var state = LuaState.Create(platform);
 ```
 
 これらは`require`, `print`, `dofile`や`os`モジュールなどで使用されます。
+
+### 数値の書式
+
+`LuaPlatform.NumberFormat`の既定値は`LuaNumberFormat.DotNet`で、従来のカルチャ非依存の.NET書式を使用します。`LuaPlatform.Default with { NumberFormat = LuaNumberFormat.Lua }`を`LuaState.Create`に渡すと、Lua 5.2のCロケールの既定値`%.14g`に合わせ、有効数字14桁、小文字の指数、符号付きのゼロと`inf`/`nan`を使用します。
+
+`tostring`、数値を返す`__tostring`、`%s`/`%q`、連結、`table.concat`、`gsub`の数値置換、基数を指定した`tonumber`の数値引数、数値のファイル・標準出力に適用されます。コルーチンにも継承され、`StringMode`とは独立しています。`%.17g`などの明示的な浮動小数点書式の精度は維持され、特殊値の表記だけが切り替わります。
+
+Lua 5.2の実際の出力はCランタイムに依存します。`Lua`ではWindows固有の`nan(ind)`や`nan(snan)`を付けず、符号付きの`nan`に統一します。演算、NaNのビット列、数値文字列の解析、C#の`LuaValue.ToString()`は変わりません。14桁への変換で精度が失われる場合があり、例えば`Lua`モードの`tonumber(1e14,10)`は途中の文字列が`1e+14`となるため`nil`を返します。
 
 ## 例外処理
 
@@ -635,6 +664,10 @@ print(l)
 ```
 
 Stringライブラリの関数はすべて文字列をUTF-16として扱う実装に変更されていることに注意してください。
+
+`load`は文字列とreader関数に対応し、バイナリチャンクを分割して返すreaderも利用できます。`string.dump`はLua関数のプロトタイプを保存しますが、キャプチャしたupvalueの値は保存しません。戻り値はどちらの文字列モードでも生のバイト列です。Luaからファイルに書く場合はバイトモードのストリームを、C#から書く場合は`LuaByteString.ToBytes`を使用してください。UTF-16モードのストリームはUTF-8でテキストを書き込むため、任意のバイナリ文字列を保持できません。
+
+`Prototype.StringMode`は文字列表現を保持し、`ToBytecode`と`WriteBytecode`でもバイトモードの定数を保持します。stateを使わずに読み込む場合は`Prototype.FromBytecode(bytes, name, stringMode)`で表現を指定できます。`LuaState.Load`はstateのモードを使用します。バイトコードはLua 5.2の関数ヘッダー順に従います。異なる順序で生成された古いLua-CSharpのチャンクは再生成してください。
 
 ### ガベージコレクション
 

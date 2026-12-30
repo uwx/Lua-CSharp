@@ -1,5 +1,7 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Lua.IO;
+using Lua.Standard;
 using NUnit.Framework;
 
 namespace Lua.Tests;
@@ -27,6 +29,36 @@ public class IOTests : IDisposable
     string GetTestFilePath(string filename)
     {
         return Path.Combine(testDirectory, filename);
+    }
+
+    [TestCase("12", "'*n','*n'")]
+    [TestCase("word", "'*n'")]
+    [TestCase("", "'*l'")]
+    public async Task FilenameLinesReturnsNoValuesAndClosesAtTheFirstFailedRead(
+        string content,
+        string formats
+    )
+    {
+        var path = GetTestFilePath("iterator.txt");
+        await File.WriteAllTextAsync(path, content);
+        using var state = LuaState.Create();
+        state.OpenStandardLibraries();
+        state.Environment["path"] = path;
+        state.Environment["hasResult"] = content == "12";
+        await state.DoStringAsync(
+            $$"""
+            local it=io.lines(path,{{formats}})
+            local _,file=debug.getupvalue(it,1)
+            assert(io.type(file)=='file')
+            if hasResult then
+                local values=table.pack(it())
+                assert(values.n==2 and values[1]==12 and values[2]==nil)
+                assert(io.type(file)=='file')
+            end
+            assert(select('#',it())==0)
+            assert(io.type(file)=='closed file')
+            """
+        );
     }
 
     [Test]
@@ -244,6 +276,162 @@ public class IOTests : IDisposable
     }
 
     [Test]
+    public void FileSystem_Rename_MissingSource_KeepsDestination()
+    {
+        var oldPath = GetTestFilePath("missing_source.txt");
+        var newPath = GetTestFilePath("existing_destination.txt");
+
+        File.WriteAllText(newPath, "keep me");
+
+        Assert.ThrowsAsync<FileNotFoundException>(async () =>
+            await fileSystem.Rename(oldPath, newPath, CancellationToken.None)
+        );
+
+        Assert.That(File.Exists(newPath), Is.True);
+        Assert.That(File.ReadAllText(newPath), Is.EqualTo("keep me"));
+    }
+
+    [Test]
+    public async Task OsRename_MissingSource_ReturnsNilAndKeepsDestination()
+    {
+        var newPath = GetTestFilePath("os_destination.txt");
+        File.WriteAllText(newPath, "keep me");
+
+        var state = LuaState.Create();
+        state.Platform = state.Platform with { FileSystem = new FileSystem(testDirectory) };
+        state.OpenStandardLibraries();
+        var result = await state.DoStringAsync(
+            "return os.rename('os_missing_source.txt', 'os_destination.txt')"
+        );
+
+        Assert.That(result[0], Is.EqualTo(LuaValue.Nil));
+        Assert.That(File.ReadAllText(newPath), Is.EqualTo("keep me"));
+    }
+
+    [Test]
+    [TestCase("w+")]
+    [TestCase("w+b")]
+    public async Task OpenWritePlus_CreatesMissingFileAndTruncatesExisting(string mode)
+    {
+        var state = LuaState.Create();
+        state.Platform = state.Platform with { FileSystem = new FileSystem(testDirectory) };
+        state.OpenStandardLibraries();
+        state.Environment["mode"] = mode;
+        var result = await state.DoStringAsync(
+            """
+            local f = assert(io.open("wplus.txt", mode))
+            f:write("abcdef")
+            f:seek("set", 2)
+            local middle = f:read(3)
+            f:seek("set", 2)
+            f:write("XY")
+            f:seek("set", 0)
+            local updated = f:read("*a")
+            f:close()
+
+            f = assert(io.open("wplus.txt", mode))
+            local truncated = f:read("*a")
+            f:close()
+            return middle, truncated, updated
+            """
+        );
+
+        Assert.That(result[0].Read<string>(), Is.EqualTo("cde"));
+        Assert.That(result[1].Read<string>(), Is.EqualTo(""));
+        Assert.That(result[2].Read<string>(), Is.EqualTo("abXYef"));
+    }
+
+    [Test]
+    [TestCase("a+")]
+    [TestCase("a+b")]
+    public async Task OpenAppendPlus_AppendsAfterSeek(string mode)
+    {
+        var path = GetTestFilePath("appendplus.txt");
+        File.WriteAllText(path, "abc");
+        using var state = LuaState.Create();
+        state.Platform = state.Platform with { FileSystem = new FileSystem(testDirectory) };
+        state.OpenStandardLibraries();
+        state.Environment["mode"] = mode;
+
+        await state.DoStringAsync(
+            """
+            local f = assert(io.open("appendplus.txt", mode))
+            f:seek("set", 0)
+            f:write("XY")
+            f:close()
+            """
+        );
+
+        Assert.That(File.ReadAllText(path), Is.EqualTo("abcXY"));
+    }
+
+    [Test]
+    [Platform("Win")]
+    public async Task OsRename_LockedSource_KeepsDestination()
+    {
+        var oldPath = GetTestFilePath("locked_source.txt");
+        var newPath = GetTestFilePath("locked_destination.txt");
+        File.WriteAllText(oldPath, "source");
+        File.WriteAllText(newPath, "keep me");
+        using var locked = File.Open(oldPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var state = LuaState.Create();
+        state.Platform = state.Platform with { FileSystem = new FileSystem(testDirectory) };
+        state.OpenStandardLibraries();
+
+        var result = await state.DoStringAsync(
+            "return os.rename('locked_source.txt', 'locked_destination.txt')"
+        );
+
+        Assert.That(result[0], Is.EqualTo(LuaValue.Nil));
+        Assert.That(File.ReadAllText(oldPath), Is.EqualTo("source"));
+        Assert.That(File.ReadAllText(newPath), Is.EqualTo("keep me"));
+    }
+
+    [Test]
+    public void FileSystem_Rename_DirectoryToFile_KeepsDestination()
+    {
+        var oldPath = GetTestFilePath("source_directory");
+        var newPath = GetTestFilePath("destination_file.txt");
+        Directory.CreateDirectory(oldPath);
+        File.WriteAllText(newPath, "keep me");
+
+        Assert.CatchAsync<IOException>(async () =>
+            await fileSystem.Rename(oldPath, newPath, CancellationToken.None)
+        );
+
+        Assert.That(Directory.Exists(oldPath), Is.True);
+        Assert.That(File.ReadAllText(newPath), Is.EqualTo("keep me"));
+    }
+
+    [Test]
+    public async Task FileSystem_Rename_ReplacesExistingFile()
+    {
+        var oldPath = GetTestFilePath("replace_source.txt");
+        var newPath = GetTestFilePath("replace_destination.txt");
+        File.WriteAllText(oldPath, "source");
+        File.WriteAllText(newPath, "old destination");
+
+        await fileSystem.Rename(oldPath, newPath, CancellationToken.None);
+
+        Assert.That(File.Exists(oldPath), Is.False);
+        Assert.That(File.ReadAllText(newPath), Is.EqualTo("source"));
+    }
+
+    [Test]
+    public async Task FileSystem_Rename_Directory_Works()
+    {
+        var oldPath = GetTestFilePath("old_directory");
+        var newPath = GetTestFilePath("new_directory");
+        Directory.CreateDirectory(oldPath);
+        File.WriteAllText(Path.Combine(oldPath, "child.txt"), "source");
+
+        await fileSystem.Rename(oldPath, newPath, CancellationToken.None);
+
+        Assert.That(Directory.Exists(oldPath), Is.False);
+        Assert.That(File.ReadAllText(Path.Combine(newPath, "child.txt")), Is.EqualTo("source"));
+    }
+
+    [Test]
     public async Task FileSystem_Remove_Works()
     {
         var testFile = GetTestFilePath("remove_test.txt");
@@ -254,6 +442,50 @@ public class IOTests : IDisposable
         await fileSystem.Remove(testFile, CancellationToken.None);
 
         Assert.That(File.Exists(testFile), Is.False);
+    }
+
+    [Test]
+    public async Task OsRemoveHandlesEmptyDirectoriesAccordingToTheHost()
+    {
+        var path = GetTestFilePath("empty");
+        Directory.CreateDirectory(path);
+        using var state = LuaState.Create();
+        state.OpenStandardLibraries();
+        state.Environment["path"] = path;
+        var result = await state.DoStringAsync("return os.remove(path)");
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            Assert.That(result, Has.Length.EqualTo(3));
+            Assert.That(result[0], Is.EqualTo(LuaValue.Nil));
+            Assert.That(Directory.Exists(path), Is.True);
+        }
+        else
+        {
+            Assert.That(result, Is.EqualTo(new LuaValue[] { true }));
+            Assert.That(Directory.Exists(path), Is.False);
+        }
+    }
+
+    [Test]
+    public async Task OsRemovePreservesNonemptyDirectoriesAndReportsMissingPaths()
+    {
+        var path = GetTestFilePath("nonempty");
+        Directory.CreateDirectory(path);
+        var child = Path.Combine(path, "child.txt");
+        File.WriteAllText(child, "keep");
+        using var state = LuaState.Create();
+        state.OpenStandardLibraries();
+        state.Environment["path"] = path;
+        state.Environment["missing"] = GetTestFilePath("missing");
+        await state.DoStringAsync(
+            """
+            for _,name in ipairs({path,missing}) do
+                local values=table.pack(os.remove(name))
+                assert(values.n==3 and values[1]==nil and type(values[2])=='string' and type(values[3])=='number')
+            end
+            """
+        );
+        Assert.That(File.ReadAllText(child), Is.EqualTo("keep"));
     }
 
     [Test]
@@ -271,27 +503,24 @@ public class IOTests : IDisposable
     [Test]
     public async Task FileSystem_TempFile_Works()
     {
-        string? tempPath = null;
+        using var tempStream = await fileSystem.OpenTempFileStream(CancellationToken.None);
+        await tempStream.WriteAsync("temp content".AsMemory(), CancellationToken.None);
+        tempStream.Seek(SeekOrigin.Begin, 0);
+        var content = await tempStream.ReadAllAsync(CancellationToken.None);
+        Assert.That(content, Is.EqualTo("temp content"));
+    }
 
-        try
-        {
-            using (var tempStream = await fileSystem.OpenTempFileStream(CancellationToken.None))
-            {
-                await tempStream.WriteAsync("temp content".AsMemory(), CancellationToken.None);
-
-                // Seek and read
-                tempStream.Seek(SeekOrigin.Begin, 0);
-                var content = await tempStream.ReadAllAsync(CancellationToken.None);
-                Assert.That(content, Is.EqualTo("temp content"));
-            }
-        }
-        finally
-        {
-            if (tempPath != null && File.Exists(tempPath))
-            {
-                File.Delete(tempPath);
-            }
-        }
+    [Test]
+    public async Task TemporaryFilesAreDeletedOnClose()
+    {
+        using var file = FileSystem.CreateTemporaryFile();
+        var path = file.Name;
+        using ILuaStream stream = new LuaStream(LuaFileOpenMode.WriteUpdate, file);
+        await stream.WriteAsync("temporary", default);
+        stream.Seek(SeekOrigin.Begin, 0);
+        Assert.That(await stream.ReadAllAsync(default), Is.EqualTo("temporary"));
+        await stream.CloseAsync(default);
+        Assert.That(File.Exists(path), Is.False);
     }
 
     [Test]

@@ -25,6 +25,8 @@ internal enum LuaBuiltin
 /// </summary>
 static class LuaBuiltins
 {
+    public const int Count = 2;
+
     public static LuaValue[] CreateAll()
     {
         return
@@ -36,7 +38,8 @@ static class LuaBuiltins
 
     /// <summary>
     /// Resolves the iterator triple for Luau generalized iteration (`for k, v in value do`).
-    /// A value with an `__iter` metamethod delegates to it; a table iterates with `next`;
+    /// A value with an `__iter` metamethod delegates to it; a value with `__call` is its own
+    /// iterator; a table iterates with `next`;
     /// a function is its own iterator (classic `for x in f do` keeps working).
     /// </summary>
     //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
@@ -61,6 +64,12 @@ static class LuaBuiltins
                 results.Length > 1 ? results[1] : LuaValue.Nil,
                 results.Length > 2 ? results[2] : LuaValue.Nil
             );
+        }
+
+        // As in Luau, `__call` takes precedence over plain table traversal.
+        if (value.TryGetMetamethod(context.GlobalState, Metamethods.Call, out _))
+        {
+            return context.Return(value, LuaValue.Nil, LuaValue.Nil);
         }
 
         if (value.TryReadTable(out var table))

@@ -1,63 +1,69 @@
 using System.Runtime.CompilerServices;
-using Lua.CodeAnalysis;
-using Lua.Internal;
 
 namespace Lua.Runtime;
 
 public sealed class LuaClosure : LuaFunction
 {
-    FastListCore<UpValueSlot> upValues;
+    readonly UpValueSlot[] upValues;
 
-    public LuaClosure(LuaState state, Prototype proto, LuaTable? environment = null)
+    LuaClosure(Prototype proto)
         : base(
             proto.ChunkName,
             static (context, ct) => LuaVirtualMachine.ExecuteClosureAsync(context.State, ct)
         )
     {
         Proto = proto;
-        if (environment != null)
-        {
-            upValues = new FastListCore<UpValueSlot>(1);
-            upValues.Add(UpValueSlot.FromCell(UpValue.Closed(environment)));
+        upValues = proto.UpValues.IsEmpty ? [] : new UpValueSlot[proto.UpValues.Length];
+    }
+
+    /// <summary>
+    /// Creates a loaded chunk with closed upvalues initialized to nil.
+    /// An explicit environment initializes the first upvalue; otherwise the global
+    /// environment initializes it only when the chunk has a single upvalue.
+    /// </summary>
+    public LuaClosure(LuaState state, Prototype proto, LuaTable? environment = null)
+        : this(proto)
+    {
+        if (proto.UpValues.IsEmpty)
             return;
-        }
 
-        if (state.CallStackFrameCount == 0)
+        var firstUpValue = LuaValue.Nil;
+        if (environment != null || upValues.Length == 1)
+            firstUpValue = environment ?? state.Environment;
+        upValues[0] = UpValueSlot.FromCell(UpValue.Closed(firstUpValue));
+        for (var i = 1; i < proto.UpValues.Length; i++)
+            upValues[i] = UpValueSlot.FromCell(UpValue.Closed(LuaValue.Nil));
+    }
+
+    internal LuaClosure(LuaState state, Prototype proto, LuaClosure parent, int frameBase)
+        : this(proto)
+    {
+        var descriptions = proto.UpValues;
+        for (var i = 0; i < descriptions.Length; i++)
         {
-            upValues = new FastListCore<UpValueSlot>(1);
-            upValues.Add(UpValueSlot.FromCell(state.GlobalState.EnvUpValue));
-            return;
-        }
+            var description = descriptions[i];
+            if (!description.IsLocal)
+            {
+                // Copying the parent's slot shares its cell, or copies its (immutable) value.
+                upValues[i] = parent.upValues[description.Index];
+                continue;
+            }
 
-        var baseIndex = state.GetCallStackFrames()[^1].Base;
-        var upValueCount = proto.UpValues.Length;
-
-        // Size the list exactly: the default Add path would allocate an 8-slot array even
-        // for a closure that captures a single local.
-        upValues = new FastListCore<UpValueSlot>(upValueCount);
-
-        // add upvalues
-        for (var i = 0; i < upValueCount; i++)
-        {
-            var description = proto.UpValues[i];
-            var upValue = GetUpValueFromDescription(
-                state.GlobalState,
-                state,
-                description,
-                baseIndex
-            );
-            upValues.Add(upValue);
+            var registerIndex = frameBase + description.Index;
+            // ByValue: never reassigned after this point, so snapshot it instead of opening a cell.
+            upValues[i] = description.ByValue
+                ? UpValueSlot.Inline(state.Stack.UnsafeGet(registerIndex))
+                : UpValueSlot.FromCell(state.GetOrAddUpValue(registerIndex));
         }
     }
 
     public Prototype Proto { get; }
 
-    public ReadOnlySpan<UpValueSlot> UpValues => upValues.AsSpan();
-
-    internal Span<UpValueSlot> GetUpValuesSpan()
-    {
-        return upValues.AsSpan();
-    }
+    /// <summary>
+    /// The captures, writable in place: a copied capture stores its value in the slot itself, so
+    /// <see cref="UpValueSlot.SetValue"/> has to run on the element rather than on a copy of it.
+    /// </summary>
+    public Span<UpValueSlot> UpValues => upValues;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal LuaValue GetUpValue(int index)
@@ -79,53 +85,7 @@ public sealed class LuaClosure : LuaFunction
 
     internal void SetEnvironment(LuaValue environment)
     {
-        if (Proto.UpValues.Length == 0 || Proto.UpValues[0].Name != "_ENV")
-        {
-            return;
-        }
-
-        // A cell rather than an inline value: nested closures capture `_ENV` through this
-        // slot and must keep seeing the parent's environment if it is reassigned later.
-        var slot = UpValueSlot.FromCell(UpValue.Closed(environment));
-        if (upValues.Length == 0)
-        {
-            upValues.Add(slot);
-            return;
-        }
-
-        upValues[0] = slot;
-    }
-
-    static UpValueSlot GetUpValueFromDescription(
-        LuaGlobalState globalState,
-        LuaState state,
-        UpValueDesc description,
-        int baseIndex = 0
-    )
-    {
-        if (description.IsLocal)
-        {
-            if (description is { Index: 0, Name: "_ENV" })
-            {
-                return UpValueSlot.FromCell(globalState.EnvUpValue);
-            }
-
-            var registerIndex = baseIndex + description.Index;
-            if (description.ByValue)
-            {
-                // Never reassigned after this point: snapshot it instead of opening a cell.
-                return UpValueSlot.Inline(state.Stack.UnsafeGet(registerIndex));
-            }
-
-            return UpValueSlot.FromCell(state.GetOrAddUpValue(registerIndex));
-        }
-
-        if (state.GetCurrentFrame().Function is LuaClosure parentClosure)
-        {
-            // Copying the parent's slot shares its cell, or copies its (immutable) value.
-            return parentClosure.upValues[description.Index];
-        }
-
-        throw new();
+        if (upValues.Length != 0)
+            upValues[0].SetValue(environment);
     }
 }

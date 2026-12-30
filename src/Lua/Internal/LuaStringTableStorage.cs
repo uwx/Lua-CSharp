@@ -62,9 +62,8 @@ sealed class LuaStringTableStorage : ILuaTableStorage
 
     public void EnsureArrayCapacityInPlace(int newCapacity) => throw new UnreachableException();
 
-    public LuaValue RemoveAtArray(int index) => throw new UnreachableException();
-
-    public void InsertArray(int index, in LuaValue value) => throw new UnreachableException();
+    public bool HoldsKey(in LuaValue key) =>
+        key.Type is LuaValueType.String && strings.FindSlot(key.ReadAsString()) >= 0;
 
     public int HashMapLiveCount => strings.LiveCount;
 
@@ -87,8 +86,8 @@ sealed class LuaStringTableStorage : ILuaTableStorage
             return false;
         }
 
-        ref var valueRef = ref strings.FindValue(key.ReadAsString(), out var keySlot);
-        if (Unsafe.IsNullRef(ref valueRef))
+        var keySlot = strings.FindSlot(key.ReadAsString());
+        if (keySlot < 0)
         {
             pair = default;
             slot = -1;

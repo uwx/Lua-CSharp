@@ -67,9 +67,8 @@ sealed class LuaArrayTableStorage : ILuaTableStorage
 
     public void EnsureArrayCapacityInPlace(int newCapacity) => part.EnsureCapacity(newCapacity);
 
-    public LuaValue RemoveAtArray(int index) => part.RemoveAt(index);
-
-    public void InsertArray(int index, in LuaValue value) => part.Insert(index, value);
+    public bool HoldsKey(in LuaValue key) =>
+        LuaTableArrayPart.TryGetIndex(key, part.Length, out _);
 
     public int HashMapLiveCount => 0;
 

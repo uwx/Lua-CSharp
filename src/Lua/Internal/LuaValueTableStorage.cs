@@ -65,7 +65,13 @@ sealed class LuaValueTableStorage : ILuaTableStorage
     /// update of an existing key would otherwise be overwritten by the migrated old value).</summary>
     public void SetArrayValue(int index, in LuaValue value)
     {
-        EnsureArrayCapacityInPlace(index);
+        // Include the last slot: consecutive keys beyond the array may already be in the
+        // dictionary. Interior writes do not need that lookup.
+        if (index >= part.Length)
+        {
+            EnsureArrayCapacityInPlace(index);
+        }
+
         part.Set(index, value);
     }
 
@@ -80,6 +86,22 @@ sealed class LuaValueTableStorage : ILuaTableStorage
     public void EnsureArrayCapacityInPlace(int newCapacity)
     {
         var prevLength = part.Length;
+        var d = dictionary;
+        if (d.Count != 0)
+        {
+            // A full array must not leave its successor behind in the dictionary, or the array
+            // length would no longer be a border of the table.
+            newCapacity = Math.Max(prevLength, newCapacity);
+            while (
+                newCapacity < LuaTable.MaxArraySize
+                && d.TryGetValue(newCapacity + 1, out var next)
+                && next.Type is not LuaValueType.Nil
+            )
+            {
+                newCapacity++;
+            }
+        }
+
         if (prevLength >= newCapacity)
         {
             return;
@@ -88,7 +110,6 @@ sealed class LuaValueTableStorage : ILuaTableStorage
         part.EnsureCapacity(newCapacity);
         var newLength = part.Length;
 
-        var d = dictionary;
         if (d.Count == 0)
         {
             return;
@@ -105,7 +126,7 @@ sealed class LuaValueTableStorage : ILuaTableStorage
         }
 
         var span = part.AsSpan();
-        foreach (var (index, value) in PooledList<(int, LuaValue)>.AsSpan(indexList))
+        foreach (var (index, value) in indexList.AsSpan())
         {
             d.Remove(index);
             span[index - 1] = value;
@@ -125,9 +146,10 @@ sealed class LuaValueTableStorage : ILuaTableStorage
         return false;
     }
 
-    public LuaValue RemoveAtArray(int index) => part.RemoveAt(index);
+    public bool HoldsKey(in LuaValue key) =>
+        LuaTableArrayPart.TryGetIndex(key, part.Length, out _) || dictionary.FindSlot(key) >= 0;
 
-    public void InsertArray(int index, in LuaValue value) => part.Insert(index, value);
+    internal int HashEntryCount => dictionary.Count;
 
     public int HashMapLiveCount => dictionary.LiveCount;
 

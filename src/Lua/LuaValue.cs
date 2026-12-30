@@ -143,47 +143,66 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         }
         else if (typeof(T) == typeof(byte))
         {
-            result = (T) (object) (byte) value;
-            return MathEx.IsInteger(value);
+            if (MathEx.IsInteger(value) && value is >= byte.MinValue and <= byte.MaxValue)
+            {
+                result = (T) (object) (byte) value;
+                return true;
+            }
         }
         else if (typeof(T) == typeof(sbyte))
         {
-            result = (T) (object) (sbyte) value;
-            return MathEx.IsInteger(value);
+            if (MathEx.IsInteger(value) && value is >= sbyte.MinValue and <= sbyte.MaxValue)
+            {
+                result = (T) (object) (sbyte) value;
+                return true;
+            }
         }
         else if (typeof(T) == typeof(short))
         {
-            result = (T) (object) (short) value;
-            return MathEx.IsInteger(value);
+            if (MathEx.IsInteger(value) && value is >= short.MinValue and <= short.MaxValue)
+            {
+                result = (T) (object) (short) value;
+                return true;
+            }
         }
         else if (typeof(T) == typeof(ushort))
         {
-            result = (T) (object) (ushort) value;
-            return MathEx.IsInteger(value);
+            if (MathEx.IsInteger(value) && value is >= ushort.MinValue and <= ushort.MaxValue)
+            {
+                result = (T) (object) (ushort) value;
+                return true;
+            }
         }
         else if (typeof(T) == typeof(int))
         {
-            result = (T) (object) (int) value;
-            return MathEx.IsInteger(value);
-        }
-        else if (typeof(T) == typeof(long))
-        {
-            result = (T) (object) (long) value;
-            return MathEx.IsInteger(value);
+            if (MathEx.IsInteger(value) && value is >= int.MinValue and <= int.MaxValue)
+            {
+                result = (T) (object) (int) value;
+                return true;
+            }
         }
         else if (typeof(T) == typeof(uint))
         {
-            if (MathEx.IsInteger(value))
+            if (MathEx.IsInteger(value) && value is >= uint.MinValue and <= uint.MaxValue)
             {
-                result = (T) (object) checked((uint) value); // TODO: remove checked? 
+                result = (T) (object) (uint) value;
+                return true;
+            }
+        }
+        else if (typeof(T) == typeof(long))
+        {
+            // The upper bound is exclusive: long.MaxValue rounds to 2^63 as a double.
+            if (MathEx.IsInteger(value) && value is >= long.MinValue and < 9223372036854775808d)
+            {
+                result = (T) (object) (long) value;
                 return true;
             }
         }
         else if (typeof(T) == typeof(ulong))
         {
-            if (MathEx.IsInteger(value))
+            if (MathEx.IsInteger(value) && value is >= 0 and < 18446744073709551616d)
             {
-                result = (T) (object) checked((ulong) value); // TODO: remove checked?
+                result = (T) (object) (ulong) value;
                 return true;
             }
         }
@@ -221,38 +240,59 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         }
         else if (typeof(T) == typeof(byte))
         {
-            result = (T) (object) (byte) value;
-            return true;
+            if (value is >= byte.MinValue and <= byte.MaxValue)
+            {
+                result = (T) (object) (byte) value;
+                return true;
+            }
         }
         else if (typeof(T) == typeof(sbyte))
         {
-            result = (T) (object) (sbyte) value;
-            return true;
+            if (value is >= sbyte.MinValue and <= sbyte.MaxValue)
+            {
+                result = (T) (object) (sbyte) value;
+                return true;
+            }
         }
         else if (typeof(T) == typeof(short))
         {
-            result = (T) (object) (short) value;
-            return true;
+            if (value is >= short.MinValue and <= short.MaxValue)
+            {
+                result = (T) (object) (short) value;
+                return true;
+            }
         }
         else if (typeof(T) == typeof(ushort))
         {
-            result = (T) (object) (ushort) value;
-            return true;
+            if (value is >= ushort.MinValue and <= ushort.MaxValue)
+            {
+                result = (T) (object) (ushort) value;
+                return true;
+            }
         }
         else if (typeof(T) == typeof(int))
         {
-            result = (T) (object) (int) value;
-            return true;
+            if (value is >= int.MinValue and <= int.MaxValue)
+            {
+                result = (T) (object) (int) value;
+                return true;
+            }
         }
         else if (typeof(T) == typeof(uint))
         {
-            result = (T) (object) (uint) value;
-            return true;
+            if (value is >= uint.MinValue and <= uint.MaxValue)
+            {
+                result = (T) (object) (uint) value;
+                return true;
+            }
         }
         else if (typeof(T) == typeof(ulong))
         {
-            result = (T) (object) (ulong) value;
-            return true;
+            if (value >= 0)
+            {
+                result = (T) (object) (ulong) value;
+                return true;
+            }
         }
 #if NFM_WORLD
         else if (typeof(T) == typeof(Fixed64))
@@ -273,16 +313,9 @@ public readonly struct LuaValue : IEquatable<LuaValue>
 
     private bool TryReadBoolAs<T>([MaybeNullWhen(false)] out T result)
     {
-        double value = MemoryMarshal.Read<double>(valueUnion);
-
-        if (typeof(T) == typeof(bool))
+        if (typeof(T) == typeof(bool) || typeof(T) == typeof(object))
         {
-            result = (T) (object) (value != 0);
-            return true;
-        }
-        else if (typeof(T) == typeof(object))
-        {
-            result = (T) (object) value;
+            result = (T) (object) ReadAsBool();
             return true;
         }
 
@@ -708,14 +741,18 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             return false;
         }
 
-        var str = ReadAsString();
-        var span = str.AsSpan().Trim();
-        if (span.Length == 0)
+        var span = ReadAsString().AsSpan();
+        if (!span.IsEmpty && (span[0] <= ' ' || span[^1] <= ' '))
+            span = span.Trim(" \f\n\r\t\v");
+        // .NET's parser accepts trailing NULs, Unicode whitespace and named
+        // infinities/NaNs. A Lua numeral must end with a hex digit or decimal point.
+        if (span.Length == 0 || !(StringHelper.IsDigit(span[^1]) || span[^1] == '.'))
         {
             result = 0;
             return false;
         }
 
+        var numberText = span;
         var sign = 1;
         var first = span[0];
         if (first is '+')
@@ -729,13 +766,19 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             span = span[1..];
         }
 
+        if (span.IsEmpty || !(span[0] is >= '0' and <= '9' or '.'))
+        {
+            result = 0;
+            return false;
+        }
+
         if (span.Length > 2 && span[0] is '0' && span[1] is 'x' or 'X')
         {
             return TryParseHexToDouble(span, sign, out result);
         }
 
         return double.TryParse(
-            str,
+            numberText,
             NumberStyles.Float,
             CultureInfo.InvariantCulture,
             out result
@@ -1066,8 +1109,9 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         return Type switch
         {
             LuaValueType.Nil => 0,
-            LuaValueType.Boolean or LuaValueType.Number => ReadAsDouble().GetHashCode(),
-            LuaValueType.Integer => ((double) ReadAsInt64()).GetHashCode(),
+            LuaValueType.Boolean => ReadAsDouble().GetHashCode(),
+            // An Integer hashes as its double value because t[1] and t[1.0] are the same key.
+            LuaValueType.Number or LuaValueType.Integer => HashNumber(ReadAsNumber()),
 #if NFM_WORLD
             LuaValueType.Fixed64 => ReadAsFixed64().GetHashCode(),
             LuaValueType.Fixed64Vector3 => ReadAsF64Vector3().GetHashCode(),
@@ -1075,8 +1119,17 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             LuaValueType.Fixed64Euler => ReadAsF64Euler().GetHashCode(),
 #endif
             LuaValueType.String => ReadAsString().GetHashCode(),
-            _ => referenceValue!.GetHashCode(),
+            // Identity, like equality: a userdata type may override GetHashCode.
+            _ => RuntimeHelpers.GetHashCode(referenceValue!),
         };
+
+        static int HashNumber(double value)
+        {
+            // Double's own hash leaves the low bits constant for many integer keys, and those
+            // are the bits that select a bucket.
+            var hash = (uint) value.GetHashCode() * 0x9E3779B1u;
+            return (int) (hash ^ (hash >> 15));
+        }
     }
 
     private bool SameTypeEquals(in LuaValue other)
@@ -1151,9 +1204,9 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         return !a.Equals(b);
     }
 
-    public override string? ToString() => ToString(null, CultureInfo.InvariantCulture);
+    public override string ToString() => ToString(null, CultureInfo.InvariantCulture);
 
-    public string? ToString(string? format, IFormatProvider? formatProvider)
+    public string ToString(string? format, IFormatProvider? formatProvider)
     {
         return Type switch
         {
@@ -1176,6 +1229,10 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             _ => "",
         };
     }
+
+    /// <summary>The text Lua itself produces for this value, honoring the platform's number format.</summary>
+    internal string ToLuaString(LuaNumberFormat format) =>
+        Type == LuaValueType.Number ? NumberFormatter.Format(ReadAsDouble(), format) : ToString();
 
     public string TypeToString()
     {
@@ -1288,20 +1345,48 @@ public readonly struct LuaValue : IEquatable<LuaValue>
     {
         if (this.TryGetMetamethod(context.GlobalState, Metamethods.ToString, out var metamethod))
         {
-            var stack = context.State.Stack;
-            stack.Push(metamethod);
-            stack.Push(this);
-            return LuaVirtualMachine.Call(
-                context.State,
-                stack.Count - 2,
-                stack.Count - 2,
-                cancellationToken
-            );
+            return CallMetamethodAsync(context.State, metamethod, this, cancellationToken);
         }
         else
         {
-            context.State.Stack.Push(ToString());
-            return default;
+            context.State.Stack.Push(ToLuaString(context.State.Platform.NumberFormat));
+            return new(1);
+        }
+
+        //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+        static async ValueTask<int> CallMetamethodAsync(
+            LuaState state,
+            LuaValue metamethod,
+            LuaValue value,
+            CancellationToken cancellationToken
+        )
+        {
+            var stack = state.Stack;
+            var top = stack.Count;
+            state.NonYieldableCallCount++;
+            try
+            {
+                stack.Push(metamethod);
+                stack.Push(value);
+                var count = await LuaVirtualMachine.Call(state, top, top, cancellationToken);
+                var result = count > 0 ? stack.Get(top) : Nil;
+                stack.SetTop(top + 1);
+                // Lua 5.2 converts a numeric __tostring result to text.
+                stack.FastGet(top) =
+                    result.Type is LuaValueType.Number or LuaValueType.Integer
+                        ? new LuaValue(result.ToLuaString(state.Platform.NumberFormat))
+                        : result;
+                return 1;
+            }
+            catch
+            {
+                stack.PopUntil(top);
+                throw;
+            }
+            finally
+            {
+                state.NonYieldableCallCount--;
+            }
         }
     }
 

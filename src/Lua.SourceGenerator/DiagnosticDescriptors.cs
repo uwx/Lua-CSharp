@@ -69,8 +69,17 @@ public static class DiagnosticDescriptors
         isEnabledByDefault: true
     );
 
-    public static readonly DiagnosticDescriptor LuaCATSEmitFailed = new(
+    public static readonly DiagnosticDescriptor InvalidAllowNullType = new(
         id: "LUACS008",
+        title: "AllowNull cannot be used on non-nullable value types.",
+        messageFormat: "AllowNull cannot be used on non-nullable value type member or parameter '{0}'.",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true
+    );
+
+    public static readonly DiagnosticDescriptor LuaCATSEmitFailed = new(
+        id: "LUACS009",
         title: "Failed to emit LuaCATS definition file.",
         messageFormat: "Failed to write LuaCATS .d.lua file: {0}",
         category: Category,

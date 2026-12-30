@@ -152,7 +152,7 @@ struct Scanner
         ScanError(R.Position, message, Token.T);
     }
 
-    public void ErrorExpected(int position, char t)
+    public void ErrorExpected(int position, int t)
     {
         SyntaxError(position, TokenToString(t) + " expected");
     }
@@ -224,13 +224,12 @@ struct Scanner
         };
     }
 
-    public string TokenToString(int t)
+    public static string TokenToString(int t)
     {
         return t switch
         {
-            TkName or TkString => Token.S,
-            TkNumber => $"{Token.N}",
-            < FirstReserved => $"{(char)t}", // TODO check for printable rune
+            < FirstReserved when t is >= ' ' and <= '~' => $"'{(char)t}'",
+            < FirstReserved => CharTokenToLiteral(t),
             < TkEos => $"'{tokens[t - FirstReserved]}'",
             >= TkIDiv and < TkInterpString => $"'{tokens[t - FirstReserved]}'",
             _ => tokens[t - FirstReserved],
@@ -330,17 +329,6 @@ struct Scanner
         Buffer.Add((char)c);
     }
 
-    public bool CheckNext(string str)
-    {
-        if (Current == 0 || !str.Contains((char)Current))
-        {
-            return false;
-        }
-
-        SaveAndAdvance();
-        return true;
-    }
-
     public int SkipSeparator()
     {
         var (i, c) = (0, Current);
@@ -385,7 +373,7 @@ struct Scanner
                         if (!comment)
                         {
                             var s = Intern(
-                                PooledList<char>.AsSpan(Buffer).Slice(2 + sep, Buffer.Length - (4 + (2 * sep)))
+                                Buffer.AsSpan().Slice(2 + sep, Buffer.Length - (4 + (2 * sep)))
                             );
                             Buffer.Clear();
                             return s;
@@ -414,245 +402,96 @@ struct Scanner
         }
     }
 
-    public int ReadDigits()
-    {
-        var c = Current;
-        for (; IsDecimal(c) || c == '_'; c = Current)
-        {
-            // Luau digit separator: skipped anywhere inside a number, never stored in
-            // the buffer (the buffer is handed to double.TryParse).
-            if (c == '_')
-            {
-                Advance();
-                continue;
-            }
-
-            SaveAndAdvance();
-        }
-
-        return c;
-    }
-
     public static bool IsHexadecimal(int c)
     {
         return c is >= '0' and <= '9' or >= 'a' and <= 'f' or >= 'A' and <= 'F';
     }
 
-    public (double n, int c, int i) ReadHexNumber(double x, ref int position)
+    public Token ReadNumber(int pos)
     {
-        var c = Current;
-        var n = x;
-        if (!IsHexadecimal(c) && c != '_')
-        {
-            return (n, c, 0);
-        }
+        var first = Current;
+        Assert(IsDecimal(first));
+        Advance();
+        if (first == '0' && Current is 'b' or 'B' && R.Span[pos - 1] == '0')
+            return ReadBinaryNumber(pos);
+        var hexadecimal = first == '0' && Current is 'x' or 'X';
+        if (hexadecimal)
+            Advance();
+        var hasSeparator = false;
 
-        position++;
-        var i = 0;
+        // Lua 5.2 collects hex digits and dots even for decimal numerals, then
+        // validates the complete token. For example, "1and" is malformed "1a".
         for (; ; )
         {
-            if (c == '_') // Luau digit separator
+            if (hexadecimal ? Current is 'p' or 'P' : Current is 'e' or 'E')
             {
                 Advance();
-                position++;
-                c = Current;
-                continue;
+                if (Current is '+' or '-')
+                    Advance();
             }
 
-            switch (c)
-            {
-                case >= '0' and <= '9':
-                    c = c - '0';
-                    break;
-                case >= 'a' and <= 'f':
-                    c = c - 'a' + 10;
-                    break;
-                case >= 'A' and <= 'F':
-                    c = c - 'A' + 10;
-                    break;
-                case EndOfStream or '}' or ',' or '.' or ')' or 'p' or 'P':
-                    return (n, c, i);
-                default:
-                    if (IsWhiteSpace(c))
-                    {
-                        return (n, c, i);
-                    }
+            // Luau digit separators may appear anywhere inside a number.
+            if (Current == '_')
+                hasSeparator = true;
+            else if (!IsHexadecimal(Current) && Current != '.')
+                break;
+            Advance();
+        }
 
-                    return (n, 0, 0);
+        var length = RawTokenLength(pos);
+        var text = R.Span.Slice(pos - 1, length);
+        if (hasSeparator)
+            text = text.ToString().Replace("_", "");
+        if (hexadecimal)
+        {
+            try
+            {
+                return new(pos, HexConverter.ToDouble(text), length);
+            }
+            catch (FormatException)
+            {
+                NumberError(pos - 1, pos + length);
+            }
+        }
+
+        if (text.Length == 1 && text[0] == '0')
+            return new(pos, 0d, length);
+        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+            NumberError(pos - 1, pos + length);
+        return new(pos, value, length);
+    }
+
+    // Luau binary integer literal, positioned at the 'b'.
+    Token ReadBinaryNumber(int pos)
+    {
+        Advance();
+        var value = 0d;
+        var digits = 0;
+        while (Current is '0' or '1' or '_')
+        {
+            if (Current != '_')
+            {
+                value = (value * 2) + (Current - '0');
+                digits++;
             }
 
             Advance();
-            position++;
-            (c, n, i) = (Current, (n * 16.0) + c, i + 1);
         }
+
+        // `0b` with no digits, or a decimal digit directly after the binary digits
+        // (e.g. `0b12`), is malformed — matching Luau.
+        if (digits == 0 || IsDecimal(Current))
+        {
+            NumberError(pos - 1, R.Position);
+        }
+
+        return new(pos, value, RawTokenLength(pos));
     }
 
-    public Token ReadNumber(int pos)
+    public void EscapeError(int pos, int c, string message)
     {
-        var startPosition = pos - 1;
-        // Preserve the original token start. ReadHexNumber mutates pos by ref
-        // (digit counting / error positions), so the token position and raw length
-        // must be derived from this untouched value — exactly like the decimal path.
-        var tokenStart = pos;
-        var c = Current;
-        Assert(IsDecimal(c));
-        SaveAndAdvance();
-        if (c == '0' && CheckNext("Xx")) // hexadecimal
-        {
-            pos++;
-            Buffer.Clear();
-            var exponent = 0;
-            (var fraction, c, var i) = ReadHexNumber(0, ref pos);
-            if (c == '.')
-            {
-                Advance();
-                (fraction, c, exponent) = ReadHexNumber(fraction, ref pos);
-            }
-
-            if (i == 0 && exponent == 0)
-            {
-                NumberError(startPosition, pos);
-            }
-
-            exponent *= -4;
-            if (c is 'p' or 'P')
-            {
-                Advance();
-                var negativeExponent = false;
-                c = Current;
-                if (c is '+' or '-')
-                {
-                    negativeExponent = c == '-';
-                    Advance();
-                }
-
-                if (!IsDecimal(Current))
-                {
-                    NumberError(startPosition, pos + 1);
-                }
-
-                _ = ReadDigits();
-
-                if (
-                    !long.TryParse(
-                        PooledList<char>.AsSpan(Buffer),
-                        NumberStyles.Float,
-                        CultureInfo.InvariantCulture,
-                        out var e
-                    )
-                )
-                {
-                    NumberError(startPosition, pos + 1);
-                }
-                else if (negativeExponent)
-                {
-                    exponent += (int)-e;
-                }
-                else
-                {
-                    exponent += (int)e;
-                }
-
-                Buffer.Clear();
-            }
-
-            return new(
-                tokenStart,
-                fraction * Math.Pow(2, exponent),
-                RawTokenLength(tokenStart)
-            );
-        }
-
-        if (c == '0' && CheckNext("Bb")) // binary integer literal (Luau)
-        {
-            Buffer.Clear();
-            var value = 0d;
-            var digits = 0;
-            while (true)
-            {
-                var d = Current;
-                if (d is '0' or '1')
-                {
-                    value = (value * 2) + (d - '0');
-                    digits++;
-                    Advance();
-                }
-                else if (d == '_')
-                {
-                    Advance();
-                }
-                else
-                {
-                    break;
-                }
-            }
-
-            // `0b` with no digits, or a decimal digit directly after the binary digits
-            // (e.g. `0b12`), is malformed — matching Luau.
-            if (digits == 0 || IsDecimal(Current))
-            {
-                NumberError(startPosition, R.Position);
-            }
-
-            return new(tokenStart, value, RawTokenLength(tokenStart));
-        }
-
-        c = ReadDigits();
-        if (c == '.')
-        {
-            SaveAndAdvance();
-            c = ReadDigits();
-        }
-
-        if (c is 'e' or 'E')
-        {
-            SaveAndAdvance();
-            c = Current;
-            if (c is '+' or '-')
-            {
-                SaveAndAdvance();
-            }
-
-            _ = ReadDigits();
-        }
-
-        var strSpan = PooledList<char>.AsSpan(Buffer);
-        if (strSpan.StartsWith("0"))
-        {
-            if (strSpan.Length == 1)
-            {
-                Buffer.Clear();
-                return new(pos, 0d, RawTokenLength(pos));
-            }
-
-            while (strSpan.Length > 1 && strSpan[0] == '0' && strSpan[1] == '0')
-            {
-                strSpan = strSpan[1..];
-            }
-        }
-
-        if (!double.TryParse(strSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out var f))
-        {
-            NumberError(startPosition, pos);
-        }
-
-        Buffer.Clear();
-        return new(pos, f, RawTokenLength(pos));
+        EscapeError(pos, stackalloc int[1] { c }, message);
     }
-
-    static readonly Dictionary<int, char> escapes = new()
-    {
-        { 'a', '\a' },
-        { 'b', '\b' },
-        { 'f', '\f' },
-        { 'n', '\n' },
-        { 'r', '\r' },
-        { 't', '\t' },
-        { 'v', '\v' },
-        { '\\', '\\' },
-        { '"', '"' },
-        { '\'', '\'' },
-    };
 
     public void EscapeError(int pos, ReadOnlySpan<int> c, string message)
     {
@@ -671,7 +510,7 @@ struct Scanner
 
         Save('\'');
 
-        Token = new(pos - Buffer.Length, TkString, Intern(PooledList<char>.AsSpan(Buffer)));
+        Token = new(pos - Buffer.Length, TkString, Intern(Buffer.AsSpan()));
         Buffer.Clear();
         ScanError(pos, message, TkString);
     }
@@ -731,9 +570,8 @@ struct Scanner
 
     /// <summary>
     /// Reads a Luau '\u{XXXX}' escape (current token is 'u') and appends the encoded
-    /// character to the buffer. Lua-CSharp strings are UTF-16, so a code point above
-    /// 0xFFFF is stored as a surrogate pair, whereas Luau (whose strings are byte
-    /// strings) stores the UTF-8 byte sequence.
+    /// character to the buffer. In byte-string mode that is its UTF-8 byte sequence, as in
+    /// Luau; in UTF-16 mode a code point above 0xFFFF is stored as a surrogate pair.
     /// </summary>
     public void ReadUnicodeEscape()
     {
@@ -790,7 +628,11 @@ struct Scanner
             EscapeError(start, ['u', '{', '}'], "malformed escape sequence");
         }
 
-        if (code <= 0xFFFF)
+        if (L.Platform.StringMode == LuaStringMode.Bytes)
+        {
+            SaveUtf8(code);
+        }
+        else if (code <= 0xFFFF)
         {
             Save(code); // includes lone surrogates, matching Luau
         }
@@ -803,6 +645,36 @@ struct Scanner
         }
     }
 
+    void SaveUtf8(int code)
+    {
+        if (code < 0x80)
+        {
+            Save(code);
+            return;
+        }
+
+        if (code < 0x800)
+        {
+            Save(0xC0 | (code >> 6));
+        }
+        else
+        {
+            if (code < 0x10000)
+            {
+                Save(0xE0 | (code >> 12));
+            }
+            else
+            {
+                Save(0xF0 | (code >> 18));
+                Save(0x80 | ((code >> 12) & 0x3F));
+            }
+
+            Save(0x80 | ((code >> 6) & 0x3F));
+        }
+
+        Save(0x80 | (code & 0x3F));
+    }
+
     /// <summary>
     /// Reads the escape sequence starting at the current character (the one after the
     /// backslash) and appends the resulting character(s) to the buffer. Shared by quoted
@@ -811,7 +683,19 @@ struct Scanner
     void ReadEscapeSequence(bool interpolated)
     {
         var c = Current;
-        if (escapes.TryGetValue(c, out var esc))
+        var esc = c switch
+        {
+            'a' => '\a',
+            'b' => '\b',
+            'f' => '\f',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'v' => '\v',
+            '\\' or '"' or '\'' => c,
+            _ => -1,
+        };
+        if (esc >= 0)
         {
             AdvanceAndSave(esc);
         }
@@ -856,7 +740,7 @@ struct Scanner
         }
         else
         {
-            EscapeError(R.Position - 1, [c], "invalid escape sequence");
+            EscapeError(R.Position - 1, c, "invalid escape sequence");
         }
     }
 
@@ -918,7 +802,7 @@ struct Scanner
                 continue;
             }
 
-            var text = Intern(PooledList<char>.AsSpan(Buffer));
+            var text = Intern(Buffer.AsSpan());
             Buffer.Clear();
             Token = new(pos, tokenType, text, RawTokenLength(pos));
             return Token;
@@ -929,16 +813,29 @@ struct Scanner
     {
         var pos = R.Position;
         var delimiter = Current;
+        // Ordinary strings can be interned directly from the source. Escapes and
+        // unfinished strings retain the decoding and diagnostic path below.
+        var remainder = R.Span[pos..];
+        ReadOnlySpan<char> terminators = stackalloc char[4] { (char)delimiter, '\\', '\r', '\n' };
+        var end = remainder.IndexOfAny(terminators);
+        if (end >= 0 && remainder[end] == delimiter)
+        {
+            var value = Intern(remainder[..end]);
+            R.Position = pos + end + 1;
+            Advance();
+            return new(pos, TkString, value, RawTokenLength(pos));
+        }
+
         for (SaveAndAdvance(); Current != delimiter; )
         {
             switch (Current)
             {
                 case EndOfStream:
-                    Token = new(R.Position - Buffer.Length, TkString, Intern(PooledList<char>.AsSpan(Buffer)));
+                    Token = new(R.Position - Buffer.Length, TkString, Intern(Buffer.AsSpan()));
                     ScanError(R.Position, "unfinished string", TkEos);
                     break;
                 case '\n' or '\r':
-                    Token = new(R.Position - Buffer.Length, TkString, Intern(PooledList<char>.AsSpan(Buffer)));
+                    Token = new(R.Position - Buffer.Length, TkString, Intern(Buffer.AsSpan()));
                     ScanError(R.Position, "unfinished string", TkString);
                     break;
                 case '\\':
@@ -953,51 +850,82 @@ struct Scanner
 
         SaveAndAdvance();
         var length = Buffer.Length - 2;
-        // if (0 < length && Buffer[^2] == '\0')
-        // {
-        //     length--;
-        // }
-        var str = Intern(PooledList<char>.AsSpan(Buffer).Slice(1, length));
+        var str = Intern(Buffer.AsSpan().Slice(1, length));
         Buffer.Clear();
         return new(pos, TkString, str, RawTokenLength(pos));
     }
 
-    public static bool IsReserved(string s)
-    {
-        foreach (var reserved in Tokens)
+    // Span patterns dispatch by length and characters without allocating or hashing.
+    // Include operator and diagnostic spellings to preserve IsReserved's token classification.
+    static int ReservedToken(ReadOnlySpan<char> s) =>
+        s switch
         {
-            if (s == reserved)
-            {
-                return true;
-            }
-        }
+            "and" => TkAnd,
+            "break" => TkBreak,
+            "do" => TkDo,
+            "else" => TkElse,
+            "elseif" => TkElseif,
+            "end" => TkEnd,
+            "false" => TkFalse,
+            "for" => TkFor,
+            "function" => TkFunction,
+            "goto" => TkGoto,
+            "if" => TkIf,
+            "in" => TkIn,
+            "local" => TkLocal,
+            "nil" => TkNil,
+            "not" => TkNot,
+            "or" => TkOr,
+            "repeat" => TkRepeat,
+            "return" => TkReturn,
+            "then" => TkThen,
+            "true" => TkTrue,
+            "until" => TkUntil,
+            "while" => TkWhile,
+            ".." => TkConcat,
+            "..." => TkDots,
+            "==" => TkEq,
+            ">=" => TkGe,
+            "<=" => TkLe,
+            "~=" => TkNe,
+            "::" => TkDoubleColon,
+            "<eof>" => TkEos,
+            "<number>" => TkNumber,
+            "<name>" => TkName,
+            "<string>" => TkString,
+            "//" => TkIDiv,
+            "+=" => TkAddAssign,
+            "-=" => TkSubAssign,
+            "*=" => TkMulAssign,
+            "/=" => TkDivAssign,
+            "//=" => TkIDivAssign,
+            "%=" => TkModAssign,
+            "^=" => TkPowAssign,
+            "..=" => TkConcatAssign,
+            "<interp-string>" => TkInterpString,
+            "<interp-begin>" => TkInterpBegin,
+            "<interp-mid>" => TkInterpMid,
+            "<interp-end>" => TkInterpEnd,
+            _ => 0,
+        };
 
-        return false;
-    }
+    public static bool IsReserved(string s) => ReservedToken(s.AsSpan()) != 0;
 
-    public Token ReservedOrName(int pos)
+    public Token ReservedOrName(int pos, ReadOnlySpan<char> text)
     {
         var rawLength = RawTokenLength(pos);
-        var str = Intern(PooledList<char>.AsSpan(Buffer));
-        Buffer.Clear();
-        for (var i = 0; i < Tokens.Length; i++)
-        {
-            if (str == Tokens[i])
-            {
-                return new(pos, i + FirstReserved, str, rawLength);
-            }
-        }
-
-        return new(pos, TkName, str, rawLength);
+        var token = ReservedToken(text);
+        var str = token == 0 ? Intern(text) : tokens[token - FirstReserved];
+        return new(pos, token == 0 ? TkName : token, str, rawLength);
     }
 
     public Token Scan()
     {
         const bool comment = true,
             str = false;
-        var pos = R.Position;
         while (true)
         {
+            var pos = R.Position;
             var c = Current;
             switch (c)
             {
@@ -1010,7 +938,6 @@ struct Scanner
                 case '\t':
                 case '\v':
                     Advance();
-                    pos = R.Position;
                     break;
                 case '+':
                     Advance();
@@ -1197,37 +1124,31 @@ struct Scanner
                 case EndOfStream:
                     return new(pos, TkEos);
                 case '.':
-                    SaveAndAdvance();
-                    if (CheckNext("."))
+                    Advance();
+                    if (Current == '.')
                     {
-                        if (CheckNext("."))
+                        Advance();
+                        if (Current == '.')
                         {
-                            Buffer.Clear();
+                            Advance();
                             return new(pos, TkDots);
                         }
 
                         if (Current == '=')
                         {
                             Advance();
-                            Buffer.Clear();
                             return new(pos, TkConcatAssign, RawTokenLength(pos));
                         }
 
-                        Buffer.Clear();
                         return new(pos, TkConcat);
                     }
 
                     if (!IsDigit(Current))
-                    {
-                        Buffer.Clear();
                         return new(pos, '.');
-                    }
-
                     return ReadNumber(pos);
                 case InitialState:
                     Advance();
                     SkipFirstLineComment();
-                    pos = R.Position;
                     break;
                 default:
                 {
@@ -1240,10 +1161,10 @@ struct Scanner
                     {
                         for (; IsLetter(c) || IsDigit(c); c = Current)
                         {
-                            SaveAndAdvance();
+                            Advance();
                         }
 
-                        return ReservedOrName(pos);
+                        return ReservedOrName(pos, R.Span.Slice(pos - 1, RawTokenLength(pos)));
                     }
 
                     Advance();
@@ -1310,7 +1231,8 @@ struct Scanner
     {
         if (Token.T != t)
         {
-            ErrorExpected(R.Position, (char)t);
+            // Reserved tokens exceed char.MaxValue; narrowing them loses the token identity.
+            ErrorExpected(R.Position, t);
         }
     }
 
@@ -1323,7 +1245,7 @@ struct Scanner
 
         if (where == LineNumber)
         {
-            ErrorExpected(R.Position, (char)what);
+            ErrorExpected(R.Position, what);
         }
         else
         {
@@ -1346,6 +1268,6 @@ struct Scanner
 
     static bool IsLetter(int c)
     {
-        return c is < ushort.MaxValue and ('_' or >= 'a' and <= 'z' or >= 'A' and <= 'Z');
+        return c is '_' or >= 'a' and <= 'z' or >= 'A' and <= 'Z';
     }
 }

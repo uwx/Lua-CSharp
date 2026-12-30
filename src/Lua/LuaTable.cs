@@ -31,13 +31,25 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     ILuaTableStorage storage;
     LuaTable? metatable;
 
+    // Callers can retain a Span or Memory over the array part, so Freeze has to detach it.
+    bool hasWritableArrayReferences;
+
     /// <summary>Test-only introspection hook for the storage-split promotion graph (see
     /// <c>LuaTableStorageTests</c>). Never used by production code -- everything else dispatches
     /// through <see cref="ILuaTableStorage"/> without inspecting <see cref="LuaTableStorageKind"/>
     /// from the outside.</summary>
     internal LuaTableStorageKind DebugStorageKind => storage.Kind;
 
-    const int MaxArraySize = 1 << 24;
+    /// <summary>Test-only: hash entries in use, deleted ones that were not reclaimed yet included.</summary>
+    internal int DebugHashEntryCount => storage switch
+    {
+        LuaStringTableStorage s => s.strings.Count,
+        LuaStringAndArrayTableStorage s => s.strings.Count,
+        LuaValueTableStorage s => s.HashEntryCount,
+        _ => 0,
+    };
+
+    internal const int MaxArraySize = 1 << 24;
     const int MaxDistance = 1 << 12;
 
     /// <summary>
@@ -84,11 +96,17 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         set
         {
+            ThrowIfReadOnly();
             if (key.Type is LuaValueType.String)
             {
                 storage = PromoteForStringWrite(storage);
                 storage.SetValue(key, value);
                 return;
+            }
+
+            if (key.Type is LuaValueType.Nil)
+            {
+                ThrowIndexIsNil();
             }
 
             if (key.TryReadNumber(out var d))
@@ -118,6 +136,12 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
                         return;
                     }
                 }
+            }
+
+            // Only the generic kind can hold such a key, so there is nothing to delete elsewhere.
+            if (value.Type is LuaValueType.Nil && storage.Kind != LuaTableStorageKind.Value)
+            {
+                return;
             }
 
             storage = PromoteForGenericWrite(storage);
@@ -239,7 +263,30 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     public LuaTable? Metatable
     {
         get => metatable;
-        set => metatable = value;
+        set
+        {
+            ThrowIfReadOnly();
+            metatable = value;
+        }
+    }
+
+    /// <summary>Whether this table's entries and metatable can no longer be changed.</summary>
+    public bool IsReadOnly { get; private set; }
+
+    /// <summary>
+    /// Permanently prevents changes to this table's entries and metatable.
+    /// Referenced tables and userdata are not frozen.
+    /// </summary>
+    public void Freeze()
+    {
+        if (hasWritableArrayReferences)
+        {
+            // Detach writable views obtained before freezing.
+            storage = storage.Clone();
+            hasWritableArrayReferences = false;
+        }
+
+        IsReadOnly = true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -254,9 +301,11 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
         return storage.TryGetValue(key, out value) && value.Type is not LuaValueType.Nil;
     }
 
+    // Callers use SetExistingValue so nil writes release the key.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal ref LuaValue FindValue(in LuaValue key)
+    internal ref LuaValue FindValueForWrite(in LuaValue key)
     {
+        ThrowIfReadOnly();
         if (key.Type is LuaValueType.Nil)
         {
             ThrowIndexIsNil();
@@ -270,42 +319,130 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
         return TryGetValue(key, out _);
     }
 
-    public LuaValue RemoveAt(int index)
+    /// <summary>Overwrites the live entry <see cref="FindValueForWrite"/> returned for <paramref name="key"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void SetExistingValue(in LuaValue key, ref LuaValue existing, in LuaValue value)
     {
-        return storage.RemoveAtArray(index);
+        if (value.Type is LuaValueType.Nil)
+        {
+            this[key] = value;
+            return;
+        }
+
+        if (MetamethodCache.IsMetamethodKey(key))
+        {
+            MetamethodCache.Invalidate();
+        }
+
+        existing = value;
     }
 
+    /// <summary><paramref name="index"/> is a 1-origin Lua array index.</summary>
+    public LuaValue RemoveAt(int index)
+    {
+        ThrowIfReadOnly();
+        var array = storage.ArraySpan;
+        var value = array[index - 1];
+        array[index..].CopyTo(array[(index - 1)..]);
+        array[^1] = default;
+        return value;
+    }
+
+    /// <summary><paramref name="index"/> is a 1-origin Lua array index, at most one past the end.</summary>
     public void Insert(int index, in LuaValue value)
     {
-        var capacity = storage.RawArrayLength;
-        if (index <= 0 || index > capacity + 1)
+        ThrowIfReadOnly();
+        var length = ArrayLength;
+        if (index <= 0 || index > length + 1 || !TryInsertWithinArray(index, length, value))
         {
             throw new IndexOutOfRangeException();
         }
+    }
 
-        storage = PromoteForArrayCapability(storage, index);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal LuaValue GetIntegerValue(int index)
+    {
+        var array = storage.ArraySpan;
+        return (uint)(index - 1) < (uint)array.Length ? array[index - 1] : this[index];
+    }
 
-        // LuaSmallArrayTableStorage never grows past its fixed 16 slots -- if this insert would need
-        // to grow it (either the position itself, or the shift an insert-in-the-middle causes, would
-        // spill past slot 16), spill it to a heap array first, mirroring the pre-split
-        // GrowArray(len+1) call that used to guard this same insert. This mirrors (without mutating)
-        // the same "does this need to grow" check LuaSmallArrayTableStorage.InsertArray itself makes.
-        if (storage is LuaSmallArrayTableStorage small)
+    internal void CopyIntegerValues(long start, Span<LuaValue> destination)
+    {
+        var array = storage.ArraySpan;
+        if (start > 0 && start <= array.Length && destination.Length <= array.Length - start + 1)
         {
-            var cap = small.RawArrayLength;
-            var needsGrow = index > cap || (cap > 0 && small.ArraySpan[^1].Type != LuaValueType.Nil);
-            if (needsGrow)
-            {
-                var target = cap + 1;
-                var newCapacity = target <= 8 ? 8 : MathEx.NextPowerOfTwo(target);
-                if (newCapacity > LuaSmallArrayTableStorage.Capacity)
-                {
-                    storage = LuaArrayTableStorage.FromSmallArray(small, newCapacity);
-                }
-            }
+            array.Slice((int)start - 1, destination.Length).CopyTo(destination);
+            return;
         }
 
-        storage.InsertArray(index, value);
+        for (var i = 0; i < destination.Length; i++)
+        {
+            destination[i] = this[start + i];
+        }
+    }
+
+    internal void SwapIntegerValues(int i, int j)
+    {
+        ThrowIfReadOnly();
+        var array = storage.ArraySpan;
+        if ((uint)(i - 1) < (uint)array.Length && (uint)(j - 1) < (uint)array.Length)
+        {
+            (array[i - 1], array[j - 1]) = (array[j - 1], array[i - 1]);
+        }
+        else
+        {
+            (this[i], this[j]) = (this[j], this[i]);
+        }
+    }
+
+    // Table-library moves stop at the Lua length, which may differ from both
+    // ArrayLength and capacity.
+    internal bool TryInsertWithinArray(int index, int length, in LuaValue value)
+    {
+        var capacity = storage.RawArrayLength;
+        if (index < 1 || length < 0 || length > capacity || length >= MaxArraySize)
+        {
+            return false;
+        }
+
+        ThrowIfReadOnly();
+        if (length + 1 >= capacity)
+        {
+            EnsureArrayCapacity(length + 1);
+        }
+
+        var array = storage.ArraySpan;
+        array[(index - 1)..length].CopyTo(array[index..]);
+        array[index - 1] = value;
+        return true;
+    }
+
+    internal bool TryRemoveWithinArray(int index, int length, out LuaValue value)
+    {
+        var array = storage.ArraySpan;
+        if (length > array.Length)
+        {
+            value = default;
+            return false;
+        }
+
+        ThrowIfReadOnly();
+        value = array[index - 1];
+        array[index..length].CopyTo(array[(index - 1)..]);
+        array[length - 1] = default;
+        return true;
+    }
+
+    internal void SetArrayValues(int start, ReadOnlySpan<LuaValue> values)
+    {
+        ThrowIfReadOnly();
+        if (values.IsEmpty)
+        {
+            return;
+        }
+
+        EnsureArrayCapacity(start + values.Length);
+        values.CopyTo(storage.ArraySpan[start..]);
     }
 
     /// <summary>
@@ -334,6 +471,31 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     }
 
     /// <summary>
+    /// Iterates the table like <c>next</c>. The status separates "iteration finished" from "the key
+    /// is not in this table", which <c>next</c> reports as an error.
+    /// </summary>
+    internal LuaNextStatus TryGetNextStatus(
+        in LuaValue key,
+        out KeyValuePair<LuaValue, LuaValue> pair
+    ) => TryGetNextStatus(key, out pair, out _);
+
+    internal LuaNextStatus TryGetNextStatus(
+        in LuaValue key,
+        out KeyValuePair<LuaValue, LuaValue> pair,
+        out int slot
+    )
+    {
+        if (storage.TryGetNext(key, out pair, out slot))
+        {
+            return LuaNextStatus.Found;
+        }
+
+        return key.Type is LuaValueType.Nil || storage.HoldsKey(key)
+            ? LuaNextStatus.End
+            : LuaNextStatus.InvalidKey;
+    }
+
+    /// <summary>
     /// Resumes a traversal at <paramref name="slot"/>: the first non-nil entry after it.
     /// Lets a caller that already knows which slot a key occupies skip hashing it again.
     /// nextSlot is -1 when done.
@@ -358,11 +520,15 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
 
     public void Clear()
     {
+        ThrowIfReadOnly();
         storage.Clear();
     }
 
     public Memory<LuaValue> GetArrayMemory()
     {
+        ThrowIfReadOnly();
+        hasWritableArrayReferences = true;
+
         // A LuaSmallArrayTableStorage's inline buffer cannot back a real Memory<LuaValue> (nothing to
         // pin it against across calls), so promote to a heap array first. GetArraySpan never needs
         // this -- a Span<LuaValue> can point directly at the inline buffer for the call's duration.
@@ -376,12 +542,17 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
 
     public Span<LuaValue> GetArraySpan()
     {
+        ThrowIfReadOnly();
+        hasWritableArrayReferences = true;
         return storage.ArraySpan;
     }
 
+    public ReadOnlySpan<LuaValue> GetArrayReadOnlySpan() => storage.ArraySpan;
+
     internal void EnsureArrayCapacity(int newCapacity)
     {
-        if (newCapacity <= storage.RawArrayLength)
+        // Equal is not a no-op: a full array still has to absorb successors from the hash part.
+        if (newCapacity <= 0 || newCapacity < storage.RawArrayLength)
         {
             return;
         }
@@ -439,6 +610,21 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     static void ThrowIndexIsNaN()
     {
         throw new ArgumentException("the table index is NaN");
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    void ThrowIfReadOnly()
+    {
+        if (IsReadOnly)
+        {
+            ThrowReadOnly();
+        }
+    }
+
+    [DoesNotReturn]
+    static void ThrowReadOnly()
+    {
+        throw new InvalidOperationException("attempt to modify a read-only table");
     }
 
     public LuaTableEnumerator GetEnumerator()

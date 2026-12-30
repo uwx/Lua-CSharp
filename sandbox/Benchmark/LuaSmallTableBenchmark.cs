@@ -11,7 +11,6 @@ using Lua;
 /// BenchmarkDotNet amortizes over many invocations per measurement, so it isn't subject
 /// to that failure mode.
 /// </summary>
-[Config(typeof(BenchmarkConfig))]
 public class LuaSmallTableBenchmark
 {
     const string K1 = "x", K2 = "y", K3 = "width", K4 = "height", K5 = "visible", K6 = "color";

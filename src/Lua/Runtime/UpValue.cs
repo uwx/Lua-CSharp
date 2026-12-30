@@ -4,97 +4,123 @@ namespace Lua.Runtime;
 
 public sealed class UpValue
 {
+    // Open on a running thread: Type is UpValue and referenceValue is the owning stack.
+    // Closed, or suspended together with its coroutine: the captured value itself.
     LuaValue value;
 
+    // Set only while the owning coroutine is suspended. Weak, so that a capture which outlives
+    // an abandoned coroutine does not keep the coroutine's stack alive.
+    WeakReference<LuaState>? suspendedOwner;
+
     /// <summary>
-    /// Cached stack owner of an open upvalue. Reading through <see cref="Thread"/> would
-    /// dereference the state's current <c>ThreadCoreData</c> on every access, and upvalue
-    /// reads are on the hot path of every closure that captures a local (module-level
-    /// locals in particular). Null once the upvalue is closed.
+    /// Cached stack owner of an open upvalue. Going through the state would dereference its
+    /// current <c>ThreadCoreData</c> on every access, and upvalue reads are on the hot path of
+    /// every closure that captures a local (module-level locals in particular).
     /// </summary>
-    LuaStack? stack
+    LuaStack Stack
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => Unsafe.As<object?, LuaStack?>(ref Unsafe.AsRef(in value.referenceValue));
+        get => Unsafe.As<LuaStack>(value.referenceValue!);
     }
 
-    public bool IsClosed
+    bool IsOpen
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => value.Type != LuaValueType.UpValue;
+        get => value.Type == LuaValueType.UpValue;
     }
 
-    public int RegisterIndex
-    {
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        get => (int)value.ReadAsInt64();
-    }
+    public bool IsClosed =>
+        !IsOpen && (suspendedOwner is null || !suspendedOwner.TryGetTarget(out _));
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    UpValue(LuaStack? stack, int registerIndex)
-    {
-        value = new LuaValue(LuaValueType.UpValue, registerIndex, stack);
-    }
+    public int RegisterIndex { get; }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    UpValue(LuaValue value)
+    UpValue(LuaValue value, int registerIndex)
     {
         this.value = value;
+        RegisterIndex = registerIndex;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static UpValue Open(LuaState state, int registerIndex)
     {
-        return new(state.Stack, registerIndex);
+        return new(new LuaValue(LuaValueType.UpValue, state.Stack), registerIndex);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static UpValue Closed(LuaValue value)
     {
-        return new(value);
+        return new(value, 0);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public LuaValue GetValue()
     {
-        if (IsClosed)
-        {
-            return value;
-        }
-
-        return stack!.UnsafeGet(RegisterIndex);
+        return IsOpen ? Stack.UnsafeGet(RegisterIndex) : value;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal ref readonly LuaValue GetValueRef()
+    internal ref LuaValue GetValueRef()
     {
-        if (IsClosed)
+        if (IsOpen)
         {
-            return ref value;
+            return ref Stack.UnsafeGet(RegisterIndex);
         }
 
-        return ref stack!.UnsafeGet(RegisterIndex);
+        return ref value;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void SetValue(LuaValue value)
     {
-        if (IsClosed)
+        if (IsOpen)
         {
-            this.value = value;
+            Stack.UnsafeGet(RegisterIndex) = value;
             return;
         }
 
-        stack!.UnsafeGet(RegisterIndex) = value;
+        this.value = value;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Close()
     {
-        if (!IsClosed)
+        if (IsOpen)
         {
-            value = stack!.UnsafeGet(RegisterIndex);
+            value = Stack.UnsafeGet(RegisterIndex);
         }
+        else if (suspendedOwner is not null)
+        {
+            // Explicitly closing a suspended capture leaves its former local intact.
+            if (suspendedOwner.TryGetTarget(out var suspended))
+            {
+                suspended.Stack.Get(RegisterIndex) = value;
+            }
+
+            suspendedOwner = null;
+        }
+    }
+
+    internal void Suspend(WeakReference<LuaState> owner)
+    {
+        if (!IsOpen)
+        {
+            return;
+        }
+
+        ref var register = ref Stack.UnsafeGet(RegisterIndex);
+        value = register;
+        register = default;
+        suspendedOwner = owner;
+    }
+
+    internal bool Resume(LuaState thread)
+    {
+        if (suspendedOwner is null)
+        {
+            return false;
+        }
+
+        thread.Stack.Get(RegisterIndex) = value;
+        value = new LuaValue(LuaValueType.UpValue, thread.Stack);
+        suspendedOwner = null;
+        return true;
     }
 }
 
@@ -113,6 +139,19 @@ public struct UpValueSlot
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get => Unsafe.As<object?, UpValue?>(ref Unsafe.AsRef(in value.referenceValue));
+    }
+
+    /// <summary>Whether the capture no longer refers to a register. Copied values never do.</summary>
+    public readonly bool IsClosed =>
+        value.Type != LuaValueType.UpValueCell || Cell!.IsClosed;
+
+    /// <summary>Detaches the capture from its register, keeping the current value.</summary>
+    public readonly void Close()
+    {
+        if (value.Type == LuaValueType.UpValueCell)
+        {
+            Cell!.Close();
+        }
     }
 
     public static UpValueSlot Inline(LuaValue value)

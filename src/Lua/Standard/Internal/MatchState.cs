@@ -15,14 +15,30 @@ sealed class MatchState(LuaState state, string source, string pattern)
         public int Len;
 
         public bool IsPosition => Len == CapPosition;
+        public bool IsUnfinished => Len == CapUnfinished;
     }
+
+    // Byte strings use the C locale: classes only match ASCII, bytes 0x80-0xFF never belong to a class.
+    readonly bool byteStrings = state.Platform.StringMode == LuaStringMode.Bytes;
 
     public readonly LuaState State = state;
     public readonly string Source = source;
     public readonly string Pattern = pattern;
     public int Level = 0;
+
+    // Only slots below Level are live; StartCapture initializes them before use.
     internal readonly Capture[] Captures = new Capture[LuaMaxCaptures];
     public int MatchDepth = MaxCalls;
+
+    public LuaValue GetCapture(int index)
+    {
+        var capture = Captures[index];
+        if (capture.IsUnfinished)
+            throw new LuaRuntimeException(State, "unfinished capture");
+        return capture.IsPosition
+            ? new LuaValue(capture.Init + 1)
+            : new LuaValue(Source.AsSpan(capture.Init, capture.Len).ToString());
+    }
 
     public static bool NoSpecials(ReadOnlySpan<char> pattern)
     {
@@ -131,15 +147,22 @@ sealed class MatchState(LuaState state, string source, string pattern)
                             {
                                 var ep = ClassEnd(Pattern, pIdx + 2);
                                 var previous = sIdx > 0 ? Source[sIdx - 1] : '\0';
+                                var current = sIdx < Source.Length ? Source[sIdx] : '\0';
                                 if (
                                     !MatchBracketClass(previous, Pattern, pIdx + 2, ep - 1)
-                                    && sIdx < Source.Length
-                                    && MatchBracketClass(Source[sIdx], Pattern, pIdx + 2, ep - 1)
+                                    && MatchBracketClass(current, Pattern, pIdx + 2, ep - 1)
                                 )
                                 {
                                     pIdx = ep;
                                     goto Init;
                                 }
+                            }
+                            else
+                            {
+                                throw new LuaRuntimeException(
+                                    State,
+                                    "missing '[' after '%f' in pattern"
+                                );
                             }
 
                             sIdx = -1;
@@ -407,7 +430,7 @@ sealed class MatchState(LuaState state, string source, string pattern)
             case LEsc:
                 if (pIdx >= pattern.Length)
                 {
-                    throw new LuaRuntimeException(State, "malformed pattern (ends with %)");
+                    throw new LuaRuntimeException(State, "malformed pattern (ends with '%')");
                 }
 
                 return pIdx + 1;
@@ -420,8 +443,13 @@ sealed class MatchState(LuaState state, string source, string pattern)
 
                 do
                 {
-                    pIdx++;
-                    if (pIdx < pattern.Length && pattern[pIdx] == LEsc)
+                    if (pIdx >= pattern.Length)
+                    {
+                        throw new LuaRuntimeException(State, "malformed pattern (missing ']')");
+                    }
+
+                    // Check the consumed character so an escaped ']' cannot end the class.
+                    if (pattern[pIdx++] == LEsc && pIdx < pattern.Length)
                     {
                         pIdx++;
                     }
@@ -430,7 +458,7 @@ sealed class MatchState(LuaState state, string source, string pattern)
                     {
                         throw new LuaRuntimeException(State, "malformed pattern (missing ']')");
                     }
-                } while (pIdx < pattern.Length && pattern[pIdx] != ']');
+                } while (pattern[pIdx] != ']');
 
                 return pIdx + 1;
 
@@ -439,8 +467,13 @@ sealed class MatchState(LuaState state, string source, string pattern)
         }
     }
 
-    static bool MatchClass(char c, char cl)
+    bool MatchClass(char c, char cl)
     {
+        if (byteStrings)
+        {
+            return MatchClassAscii(c, cl);
+        }
+
         bool res;
         switch (char.ToLower(cl))
         {
@@ -490,12 +523,62 @@ sealed class MatchState(LuaState state, string source, string pattern)
         return char.IsLower(cl) ? res : !res;
     }
 
+    static bool MatchClassAscii(char c, char cl)
+    {
+        bool res;
+        switch (char.ToLowerInvariant(cl))
+        {
+            case 'a':
+                res = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+                break;
+            case 'c':
+                res = c < ' ' || c == 127;
+                break;
+            case 'd':
+                res = c >= '0' && c <= '9';
+                break;
+            case 'g':
+                res = c > ' ' && c < 127;
+                break;
+            case 'l':
+                res = c >= 'a' && c <= 'z';
+                break;
+            case 'p':
+                res =
+                    c
+                        is (>= '!' and <= '/')
+                            or (>= ':' and <= '@')
+                            or (>= '[' and <= '`')
+                            or (>= '{' and <= '~');
+                break;
+            case 's':
+                res = c == ' ' || (c >= '\t' && c <= '\r');
+                break;
+            case 'u':
+                res = c >= 'A' && c <= 'Z';
+                break;
+            case 'w':
+                res = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+                break;
+            case 'x':
+                res = IsHexDigit(c);
+                break;
+            case 'z':
+                res = c == '\0';
+                break;
+            default:
+                return cl == c;
+        }
+
+        return cl is >= 'a' and <= 'z' ? res : !res;
+    }
+
     static bool IsHexDigit(char c)
     {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
     }
 
-    static bool MatchBracketClass(char c, ReadOnlySpan<char> pattern, int pIdx, int ec)
+    bool MatchBracketClass(char c, ReadOnlySpan<char> pattern, int pIdx, int ec)
     {
         var sig = true;
         if (pIdx + 1 < pattern.Length && pattern[pIdx + 1] == '^')

@@ -21,11 +21,11 @@ English | [日本語](README_JA.md)
 
 Lua-CSharp is a library that provides a Lua interpreter implemented in C#. By integrating Lua-CSharp, you can easily embed Lua scripts into your .NET applications.
 
-Lua-CSharp leverages the latest C# features, designed with low allocation and high performance in mind. It is optimized to deliver maximum performance when used for interoperation between C# and Lua in C# applications. Below is a benchmark comparison with [MoonSharp](https://github.com/moonsharp-devs/moonsharp/) and [NLua](https://github.com/NLua/NLua):
+Lua-CSharp uses modern C# features to reduce interpreter and embedding overhead. The [.NET 11 benchmark guide](sandbox/Benchmark/README.md) separates execution, compilation and startup costs, with reproducible MoonSharp/NuLua Lua 5.2 comparisons. The earlier MoonSharp/NLua chart below uses a different benchmark setup:
 
 ![img](docs/Benchmark.png)
 
-MoonSharp generally provides good speed but incurs significant allocations due to its design. NLua, being a C-binding implementation, is fast, but introduces substantial overhead when interacting with the C# layer. Lua-CSharp, fully implemented in C#, allows for seamless interaction with C# code without additional overhead. Moreover, it operates reliably in AOT environments since it does not rely on IL generation.
+Performance and allocation costs depend on the workload and embedding API. The interpreter runs in managed C# and supports AOT environments without runtime IL generation.
 
 ## Features
 
@@ -34,12 +34,13 @@ MoonSharp generally provides good speed but incurs significant allocations due t
 * Support for exception handling with try-catch
 * High-performance implementation utilizing modern C#
 * Unity support (works with both Mono and IL2CPP)
+* Optional [C# debugger and DAP attach server](docs/debugger.md)
 
 ## Installation
 
 ### NuGet packages
 
-To use Lua-CSharp, .NET Standard 2.1 or higher is required. The package can be obtained from NuGet.
+To use Lua-CSharp, .NET 11 or higher is required. The package can be obtained from NuGet.
 
 ### .NET CLI
 
@@ -183,10 +184,7 @@ var results = await state.DoStringAsync("return math.pi");
 Console.WriteLine(results[0]); // 3.141592653589793
 ```
 
-For more details on standard libraries, refer to the [Lua official manual](https://www.lua.org/manual/5.2/manual.html#6).
-
-> [!WARNING]
-> Lua-CSharp does not support all functions of the standard libraries. For details, refer to the [Compatibility](#compatibility) section.
+See the [standard library API reference](docs/stdlib/README.md) for each function's inputs/results, official Lua 5.2 links, and implementation differences with their reasons. It also lists unavailable APIs and current limitations. The [Lua official manual](https://www.lua.org/manual/5.2/manual.html#6) defines the full language/library contract.
 
 ## Functions
 
@@ -276,6 +274,13 @@ return add(1, 2)
 > [!TIP]  
 > Defining functions with `LuaFunction` can be somewhat verbose. When adding multiple functions, it is recommended to use the Source Generator with the `[LuaObject]` attribute. For more details, see the [LuaObject](#luaobject) section.
 
+### Binding a C# Target
+
+`Lua.Runtime.BoundClosure<T>` retains a typed target for custom bindings and generators.
+Inside a static callback, cast `context.State.GetCurrentFrame().Function` to
+`BoundClosure<T>` and read its `Target`. The target is separate from Lua arguments
+and upvalues.
+
 ## Low-Level API
 
 In addition to normal function calls, it is possible to directly call Lua's low-level API.
@@ -334,6 +339,20 @@ print "goodbye!"
 This code can resume the execution of the Lua script after waiting with await, as shown in the following figure. This is very useful when writing scripts to be incorporated into games.
 
 ![img](docs/img1.png)
+
+## Debug Hooks
+
+`state.SetHook(hook, mask, count)` installs a hook for that Lua thread. The mask combines `c` (call), `r` (return), and `l` (line); a positive `count` enables instruction events even with an empty mask. The callback receives the event name and a line number (`nil` for non-line events). Return values, including `false`, are ignored. `state.SetHook(null, "")` removes the hook.
+
+A hook can call `SetHook` to replace or remove itself or change its interval. Setting a hook resets the instruction counter, so subsequent count events use the new interval. Hooks on that thread are suppressed while the callback executes, including Lua code it invokes on the same thread.
+
+Host hook settings are copied when `CreateThread`, `CreateCoroutine`, `coroutine.create`, or `coroutine.wrap` creates a child. The child starts a fresh instruction counter and uses the same callback with its own `context.State`; use that state to inspect or reconfigure the executing thread. Parent and child settings are independent: later changes do not update existing children, and a child created before hook installation remains unconfigured. Hook suppression is also independent, so a new child can fire hooks even when created inside a parent hook. Lua `debug.sethook` callbacks remain thread-local, as in [Lua 5.2](https://www.lua.org/source/5.2/ldblib.c.html#hookf); a child inherits their mask/count metadata without running the parent's Lua callback. Scripts given access to `debug.sethook` can still replace or remove a host hook.
+
+Count events measure Lua instructions, as in [Lua 5.2](https://www.lua.org/manual/5.2/manual.html#lua_sethook). They do not fire during a C# host function's own execution or while awaiting it. If that host function calls back into Lua, the nested Lua instructions can trigger hooks. A timeout checked by a hook therefore cannot interrupt a blocking C# function. Long-running host functions should check the supplied `CancellationToken` or pass it to cancellable operations. A host-caught exception or cancellation from a hook does not prevent hooks from running on later executions using the same state.
+
+Hook-based memory sampling is approximate: one Lua instruction or host operation can allocate substantially before the next event. `GC.GetTotalMemory(false)` reports the managed heap, not memory attributable to one Lua state, so it cannot enforce a strict per-state memory limit.
+
+A `LuaRuntimeException` thrown by a hook is a Lua error that `pcall` or `coroutine.resume` can catch; it is not an uncatchable execution limit.
 
 ## Coroutines
 
@@ -461,6 +480,54 @@ Return types such as `void`, `Task/Task<T>`, `ValueTask/ValueTask<T>`, `UniTask/
 
 If the type is not supported, the Source Generator will output a compile-time error.
 
+### Bound instance methods
+
+Set `[LuaObject(BindInstanceMethods = true)]` to bind instance methods to their
+object and call them with dot notation. For the `LuaVector3` example above:
+
+```lua
+local v2 = v1.normalized()
+local normalize = v1.normalized
+local v3 = normalize()
+```
+
+Bound methods are cached per object and read all supplied arguments as method
+parameters. The option defaults to `false`, which uses explicit receivers
+(`obj:Method(...)` or `obj.Method(obj, ...)`). Static methods and metamethods keep
+their existing calling conventions.
+
+### Variable-length arguments
+
+A final `ReadOnlySpan<LuaValue>` or `ReadOnlyMemory<LuaValue>` parameter receives the remaining Lua arguments. An injected `CancellationToken` may follow it. Fixed arguments are read first; an instance method's `self` is excluded, and `out` parameters consume no Lua arguments. No remaining arguments produces an empty view, and `nil` values are preserved.
+
+```cs
+[LuaObject]
+public partial class Calculator
+{
+    [LuaMember]
+    public double Sum(double first, ReadOnlySpan<LuaValue> rest)
+    {
+        foreach (var value in rest)
+            first += value.Read<double>();
+        return first;
+    }
+
+    [LuaMember]
+    public async Task<int> CountAsync(ReadOnlyMemory<LuaValue> values, CancellationToken ct)
+    {
+        await Task.Delay(1, ct);
+        return values.Length;
+    }
+}
+```
+
+```lua
+local total = calculator:Sum(1, 2, 3) -- 6
+local count = calculator:CountAsync(1, nil, 3) -- 3
+```
+
+These are borrowed, read-only views of the Lua argument stack. Use `ReadOnlyMemory<LuaValue>` when an async method needs the values after an `await`. Copy with `ToArray()` if the values must be retained after the method returns. Mutable views, `ref`/`out`/`in` views, other element types and C# `params LuaValue[]` are not supported. Pass the view by value, after any fixed parameters and before an optional injected token.
+
 ### LuaMetamethod
 
 By adding the `[LuaMetamethod]` attribute, you can designate a C# method to be used as a Lua metamethod.
@@ -513,6 +580,8 @@ print(v1 - v2) -- <-1, -1, -1>
 > [!NOTE]  
 > `__index` and `__newindex` cannot be set as they are used internally by the code generated by `[LuaObject]`.
 
+Generated default metatables are immutable and shared by all instances of the same C# type, across Lua states. You can still assign writable C# members from Lua. To customize an individual object's metatable, replace `ILuaUserData.Metatable` in C# or use `debug.setmetatable` in Lua; replacement tables remain mutable. Ordinary Lua tables and metatables remain mutable.
+
 ## Module Loading
 
 In Lua, you can load modules using the `require` function. In regular Lua, modules are managed by searchers within the `package.searchers` function list. In addition to this, Lua-CSharp provides `ILuaModuleLoader` as a module loading mechanism.
@@ -556,6 +625,24 @@ var state = LuaState.Create(platform);
 ```
 
 These are used for `require`, `print`, `dofile`, and the `os` module.
+
+### Number formatting
+
+`LuaPlatform.NumberFormat` defaults to `LuaNumberFormat.DotNet`, preserving invariant .NET numeric text. Select `LuaNumberFormat.Lua` for Lua 5.2's default C-locale `%.14g` conversion: 14 significant digits, lowercase exponents, signed zero, and signed `inf`/`nan`.
+
+```cs
+using Lua.Platforms;
+
+using var state = LuaState.Create(LuaPlatform.Default with
+{
+    NumberFormat = LuaNumberFormat.Lua
+});
+await state.DoStringAsync("print(1/3)"); // 0.33333333333333
+```
+
+The option applies to `tostring` (including numeric `__tostring` results), `%s`/`%q`, concatenation, `table.concat`, numeric `gsub` replacements, explicit-base `tonumber` numeric inputs, and numeric file/standard output. Coroutines inherit it, independently of `StringMode`. Explicit floating-point formats such as `%.17g` keep their requested precision; the option selects their infinity/NaN spellings.
+
+Lua 5.2 delegates formatting to the C runtime, so exact special-value text varies between systems. `Lua` uses portable signed `nan` rather than Windows CRT suffixes such as `nan(ind)` or `nan(snan)`. Arithmetic, NaN bits, parsing of numeric strings, and public C# `LuaValue.ToString()` are unchanged. Formatting to 14 digits can lose round-trip precision; for example, `tonumber(1e14,10)` returns `nil` in `Lua` mode because the intermediate text is `1e+14`.
 
 ## Exception Handling
 
@@ -649,7 +736,7 @@ Lua-CSharp is designed with integration into .NET in mind, so there are several 
 
 ### Character Encoding
 
-The character encoding used in Lua-CSharp is UTF-16. Since standard Lua assumes a single-byte character encoding, string behavior differs significantly.
+By default, Lua-CSharp uses UTF-16. Since standard Lua assumes a single-byte character encoding, string behavior differs significantly. See [String modes](docs/string-modes.md) for UTF-16 and byte-string behavior and C# conversions.
 
 For example, in regular Lua, the following code outputs `15`, but in Lua-CSharp, it outputs `5`.
 
@@ -658,7 +745,57 @@ local l = string.len("あいうえお")
 print(l)
 ```
 
-All string library functions handle strings as UTF-16.
+In the default mode, string library functions handle strings as UTF-16.
+
+#### Byte strings (opt-in)
+
+If you need byte-exact strings like the reference C implementation (for example `#"ế"` is `3`, `string.sub` cuts inside a UTF-8 sequence, and files are read and written as raw bytes), use `LuaStringMode.Bytes`. `LuaPlatform.StringMode` defaults to `LuaStringMode.Utf16`. `LuaPlatform.DefaultByteStrings` provides byte strings and byte-oriented file and standard I/O:
+
+```cs
+using Lua;
+using Lua.Platforms;
+using Lua.Standard;
+
+var state = LuaState.Create(LuaPlatform.DefaultByteStrings);
+state.OpenStandardLibraries();
+
+// Every char of a Lua string holds one byte, so convert .NET strings at the boundary.
+state.Environment["name"] = state.Platform.EncodeText("Tiến Lên"); // UTF-8 bytes, #name == 11
+var results = await state.DoStringAsync("return #name, name:upper()");
+var upper = state.Platform.DecodeText(results[1].Read<string>()); // back to a .NET string
+```
+
+In this mode `string.upper`, `string.lower` and the pattern classes (`%a`, `%w`, `%l`, ...) follow the C locale (ASCII only), `string.char` rejects values above 255, and UTF-8 source files are loaded byte by byte (a UTF-8 BOM is skipped). The default stays UTF-16.
+
+Choose one representation for a state and configure it before executing scripts. Setting `StringMode = LuaStringMode.Bytes` on an otherwise unchanged platform does not switch its streams to raw bytes. Use matching modes for the platform and its streams. When configuring a file root, keep that root as a normal .NET path:
+
+```cs
+var platform = LuaPlatform.DefaultByteStrings with
+{
+    FileSystem = new Lua.IO.FileSystem(scriptsDirectory, LuaStringMode.Bytes)
+};
+using var byteState = LuaState.Create(platform);
+byteState.OpenStandardLibraries();
+
+// C# source and filename APIs accept normal .NET text.
+var values = await byteState.DoStringAsync("return 'こんにちは'");
+var greeting = LuaByteString.DecodeUtf8(values[0].Read<string>());
+
+// Raw packets can contain NUL, invalid UTF-8 and every value from 0 to 255.
+byteState.Environment["packet"] = LuaByteString.FromBytes(new byte[] { 0xFF, 0, 0x80 });
+var packet = await byteState.DoStringAsync("return packet:reverse()");
+byte[] reversed = LuaByteString.ToBytes(packet[0].Read<string>());
+```
+
+Use `platform.EncodeText`/`DecodeText` for text in either mode: they return the input unchanged in UTF-16 mode and encode/decode UTF-8 in byte mode. `LuaByteString.EncodeUtf8`/`DecodeUtf8` always use UTF-8; use `FromBytes`/`ToBytes` for binary data. This also applies to non-ASCII table keys and the arguments/results of C# functions and generated bindings; value interop does not convert strings automatically. C# source APIs (`DoStringAsync`, `Load` with character source or a `LuaModule`) accept normal .NET text and encode it as UTF-8 in byte mode. Chunk names and paths passed to `LoadFileAsync`/`DoFileAsync` are also .NET text. Byte source passed to `Load`/`ExecuteAsync` and source read from files are preserved directly; their explicit chunk names are .NET text. Lua's `load`, `loadfile`, `dofile` and `require` continue to use Lua byte strings without re-encoding their source.
+
+Paths and names passed to `ILuaFileSystem`, `ILuaFileLoader` and `ILuaModuleLoader` are normal .NET strings in both modes. Text modules are treated as .NET text and encoded to UTF-8 in byte mode; byte modules remain bytes. Unity text assets use the same conversion. Custom file systems and standard-I/O providers must implement the selected stream representation themselves; use `ILuaStream.CreateFromStream(stream, mode, LuaStringMode.Bytes)` for raw streams.
+
+Files, temporary files and redirected standard I/O preserve bytes, including a BOM read as data. Raw line reads stop at LF and retain CR; `*L` also retains the LF. Invalid UTF-8 is replaced when decoding with `DecodeUtf8`, so keep binary data in byte strings or byte arrays. Passing unconverted .NET characters above U+00FF to raw output writes `?` for those characters.
+
+Lua's `load` accepts source strings and reader functions, including readers that return a binary chunk in pieces. `string.dump` serializes a Lua function's prototype; it does not preserve captured upvalue values. The resulting string holds raw bytes in both string modes. Use byte-mode streams when writing it from Lua, or `LuaByteString.ToBytes` when writing it from C#. UTF-16 streams encode text as UTF-8 and cannot preserve arbitrary binary strings.
+
+`Prototype.StringMode` records its string representation, so `ToBytecode` and `WriteBytecode` preserve byte-mode constants. `Prototype.FromBytecode(bytes, name, stringMode)` selects the representation when loading without a state; `LuaState.Load` uses the state's mode. Bytecode uses the Lua 5.2 function-header layout. Regenerate older Lua-CSharp chunks that used a different field order.
 
 ### Garbage Collection
 

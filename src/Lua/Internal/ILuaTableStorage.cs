@@ -84,11 +84,10 @@ interface ILuaTableStorage
     /// grows for itself.</para></summary>
     void EnsureArrayCapacityInPlace(int newCapacity);
 
-    /// <summary><paramref name="index"/> is a 1-origin Lua array index.</summary>
-    LuaValue RemoveAtArray(int index);
-
-    /// <summary><paramref name="index"/> is a 1-origin Lua array index.</summary>
-    void InsertArray(int index, in LuaValue value);
+    /// <summary>True when <paramref name="key"/> names a position this kind has, live or not: any slot
+    /// of the array part, or a hash entry even if its value is nil by now. This is what separates "the
+    /// walk is over" from "not a key of this table" once <see cref="TryGetNext"/> reports false.</summary>
+    bool HoldsKey(in LuaValue key);
 
     /// <summary>Live (non-nil) entry count across whichever hash part(s) this kind has.</summary>
     int HashMapLiveCount { get; }

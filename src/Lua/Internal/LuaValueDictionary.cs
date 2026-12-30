@@ -127,7 +127,10 @@ sealed class LuaValueDictionary
 
         foreach (ref var entry in _entries.AsSpan(0, _count))
         {
-            destination.Add(new(entry.key, entry.value));
+            if (!IsDeleted(entry))
+            {
+                destination.Add(new(entry.key, entry.value));
+            }
         }
     }
 
@@ -302,6 +305,48 @@ sealed class LuaValueDictionary
         return ref Unsafe.NullRef<LuaValue>();
     }
 
+    /// <summary>Slot of the entry whose key was <paramref name="key"/> before it was deleted, or -1.</summary>
+    int FindDeleted(in LuaValue key)
+    {
+        var buckets = _buckets;
+        if (buckets is null || !DeletedKey.ShouldRelease(key))
+        {
+            return -1;
+        }
+
+        var mask = (uint)(_length - 1);
+        var hash = ComputeHash(key);
+        var signature = hash & ~mask;
+        var entries = _entries!;
+        for (var bucket = hash & mask; bucket != Inactive; bucket = (uint)(buckets[bucket] >> 32))
+        {
+            var slot = (uint)buckets[bucket] ^ signature;
+            if (slot <= mask && IsDeleted(entries[slot]) && DeletedKey.Matches(entries[slot].value, key.referenceValue!))
+            {
+                return (int)slot;
+            }
+        }
+
+        return -1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static bool IsDeleted(in Entry entry) => entry.key.Type is LuaValueType.Nil;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static uint EntryHash(in Entry entry) =>
+        IsDeleted(entry) ? DeletedKey.GetHash(entry.value) : ComputeHash(entry.key);
+
+    /// <summary>
+    /// Slot <paramref name="key"/> occupies, or occupied until it was deleted; -1 when the table has
+    /// no such entry. Unlike <see cref="FindValue"/> this still finds a released key.
+    /// </summary>
+    internal int FindSlot(in LuaValue key)
+    {
+        FindValue(key, out var index);
+        return index >= 0 ? index : FindDeleted(key);
+    }
+
     void Initialize(int capacity)
     {
         // Bucket indexing uses `hash & (length - 1)`, so the length stays a power of two, and
@@ -339,12 +384,19 @@ sealed class LuaValueDictionary
             MetamethodCache.Invalidate();
         }
 
+        if (value.Type is LuaValueType.Nil)
+        {
+            Delete(key);
+            return;
+        }
+
         if (_buckets is null)
         {
             Initialize(0);
         }
 
-        if (_count == _maxCount)
+        // Only a new key needs room; an overwrite must not grow the table.
+        if (_count == _maxCount && Unsafe.IsNullRef(ref FindValue(key, out _)))
         {
             Resize();
         }
@@ -378,7 +430,7 @@ sealed class LuaValueDictionary
             // here, evict it to a bucket still reachable from its own home chain and take
             // this one -- that is what keeps "one chain, one home index" true, which the
             // signature filter in FindValue relies on.
-            var owner = ComputeHash(entries[occupant].key) & mask;
+            var owner = EntryHash(entries[occupant]) & mask;
             if (owner != main)
             {
                 KickoutBucket(buckets, owner, main);
@@ -426,30 +478,71 @@ sealed class LuaValueDictionary
         _version++;
     }
 
+    void Delete(in LuaValue key)
+    {
+        ref var value = ref FindValue(key, out var index);
+        if (Unsafe.IsNullRef(ref value) || value.Type is LuaValueType.Nil)
+        {
+            return;
+        }
+
+        if (!DeletedKey.ShouldRelease(key))
+        {
+            value = default;
+            return;
+        }
+
+        ref var entry = ref _entries![index];
+        entry.value = DeletedKey.Create(ComputeHash(key), key.referenceValue!);
+        entry.key = default;
+    }
+
     void Resize()
     {
-        var newLength = _length * 2;
+        // Drop nil-valued entries, and only grow when more than half of them are still live.
+        // Lua does the same on a rehash, so a cursor pointing at a deleted key stops being valid
+        // once a new key is inserted.
+        var live = LiveCount;
+        var grow = live * 2 > _maxCount;
+        var newLength = grow ? _length * 2 : _length;
         // The bucket array has to double anyway (its slots are what the probe sequence walks),
         // so sizing the entries at half the buckets makes the capacity ladder land on exact
         // powers of two -- the same ladder the array part uses. Filling 4/5 of the buckets
         // instead would only buy unused entry slots while overshooting the capacity a caller
         // actually needs by up to 60%.
-        var newMaxCount = newLength / 2;
-
-        var newBuckets = new ulong[newLength];
-        newBuckets.AsSpan().Fill(EmptyBucket);
+        var newMaxCount = grow ? newLength / 2 : _maxCount;
 
         var oldEntries = _entries!;
-        var newEntries = new Entry[newMaxCount];
-        oldEntries.AsSpan(0, _count).CopyTo(newEntries);
+        var newBuckets = grow ? new ulong[newLength] : _buckets!;
+        newBuckets.AsSpan().Fill(EmptyBucket);
+        var newEntries = grow ? new Entry[newMaxCount] : oldEntries;
 
+        var count = 0;
+        for (var i = 0; i < _count; i++)
+        {
+            if (oldEntries[i].value.Type is LuaValueType.Nil)
+            {
+                DeletedKey.Release(oldEntries[i].value);
+            }
+            else
+            {
+                newEntries[count++] = oldEntries[i];
+            }
+        }
+
+        if (!grow)
+        {
+            newEntries.AsSpan(count, _count - count).Clear();
+        }
+
+        _count = count;
         _length = newLength;
         _maxCount = newMaxCount;
         _buckets = newBuckets;
         _entries = newEntries;
         _last = 0;
 
-        // Slots are preserved, so the iteration order is preserved too.
+        // Live entries keep their relative order, so the iteration order is preserved too.
         var mask = (uint) (newLength - 1);
         for (var i = 0; i < _count; i++)
         {
@@ -527,8 +620,8 @@ sealed class LuaValueDictionary
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGetNext(in LuaValue key, out KeyValuePair<LuaValue, LuaValue> pair, out int slot)
     {
-        ref var valRef = ref FindValue(key, out var index);
-        if (Unsafe.IsNullRef(ref valRef))
+        var index = FindSlot(key);
+        if (index < 0)
         {
             pair = default;
             slot = -1;
@@ -562,10 +655,6 @@ sealed class LuaValueDictionary
         return false;
     }
 
-    /// <summary>First non-nil entry at or after <paramref name="index"/>.</summary>
-    bool TryGetFirstFrom(int index, out KeyValuePair<LuaValue, LuaValue> pair) =>
-        TryGetFirstFrom(index, out pair, out _);
-
     /// <summary>
     /// True while <paramref name="slot"/> still holds <paramref name="key"/>. Slots are stable under
     /// insert/overwrite/resize -- only a swap-erase removal or a clear can move or drop one -- so this
@@ -591,7 +680,7 @@ sealed class LuaValueDictionary
     /// </summary>
     void PlaceExistingEntry(ulong[] buckets, Entry[] entries, uint mask, uint slot)
     {
-        var hash = ComputeHash(entries[slot].key);
+        var hash = EntryHash(entries[slot]);
         var main = hash & mask;
         var signature = hash & ~mask;
 
@@ -599,7 +688,7 @@ sealed class LuaValueDictionary
         if (packed != Inactive)
         {
             var occupant = packed & mask;
-            var owner = ComputeHash(entries[occupant].key) & mask;
+            var owner = EntryHash(entries[occupant]) & mask;
             if (owner != main)
             {
                 KickoutBucket(buckets, owner, main);
@@ -630,9 +719,9 @@ sealed class LuaValueDictionary
     /// Finds the bucket whose packed slot is <paramref name="targetSlot"/>, so
     /// <see cref="EraseSlot"/> can repoint it after a swap-erase.
     /// </summary>
-    uint FindBucketForSlot(ulong[] buckets, uint mask, in LuaValue key, uint targetSlot)
+    uint FindBucketForSlot(ulong[] buckets, uint mask, uint hash, uint targetSlot)
     {
-        var main = ComputeHash(key) & mask;
+        var main = hash & mask;
 
         var packed = (uint) buckets[main];
         // An empty bucket's packed word is Inactive, whose low bits happen to equal the
@@ -707,7 +796,7 @@ sealed class LuaValueDictionary
         entries[slot] = moved;
         entries[lastSlot] = default;
 
-        var movedBucket = FindBucketForSlot(buckets, mask, moved.key, lastSlot);
+        var movedBucket = FindBucketForSlot(buckets, mask, EntryHash(moved), lastSlot);
         var node = buckets[movedBucket];
         buckets[movedBucket] = (node & HighWordMask) | ((uint) node & ~mask) | slot;
     }
