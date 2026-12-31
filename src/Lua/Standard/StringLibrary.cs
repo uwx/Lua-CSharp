@@ -111,7 +111,7 @@ public sealed class StringLibrary
         return FindAux(context, true);
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<int> Format(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
@@ -491,7 +491,7 @@ public sealed class StringLibrary
                         var pattern = upValues[1].Read<string>();
                         var start = upValues[2].Read<int>();
 
-                        MatchState matchState = new(context.State, s, pattern);
+                        using var matchState = MatchState.Rent(context.State, s, pattern);
                         var captures = matchState.Captures;
 
                         // Include the end position so patterns can match an empty string there.
@@ -595,7 +595,7 @@ public sealed class StringLibrary
         }
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<int> GSub(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
@@ -628,19 +628,16 @@ public sealed class StringLibrary
         context.State.NonYieldableCallCount++;
         try
         {
-            MatchState matchState = new(context.State, s, pattern);
+            using var matchState = MatchState.Rent(context.State, s, pattern);
             var captures = matchState.Captures;
 
-            StringBuilder builder = new();
+            var builder = matchState.Output;
             var replacementText =
                 repl.Type == LuaValueType.String ? repl.ReadAsString()
                 : repl.Type is LuaValueType.Number or LuaValueType.Integer
                     ? repl.ToLuaString(context.State.Platform.NumberFormat)
                 : null;
-            var replacedBuilder =
-                replacementText != null && replacementText.IndexOf('%') >= 0
-                    ? new StringBuilder(replacementText.Length)
-                    : null;
+            var hasEscapes = replacementText != null && replacementText.Contains('%');
             var lastIndex = 0;
             var replaceCount = 0;
 
@@ -672,81 +669,70 @@ public sealed class StringLibrary
                         matchState.Level = 1;
                     }
 
-                    LuaValue result;
                     if (replacementText != null)
                     {
-                        if (replacedBuilder == null)
+                        if (hasEscapes)
+                            AppendReplacement(builder, replacementText, s, sIdx, res, matchState);
+                        else
+                            builder.Append(replacementText);
+                    }
+                    else
+                    {
+                        LuaValue result;
+                        if (repl.TryRead<LuaTable>(out var table))
                         {
-                            result = replacementText;
+                            var key = matchState.GetCapture(0);
+
+                            if (!table.TryGetValue(key, out result) && table.Metatable != null)
+                            {
+                                result = await LuaVirtualMachine.ExecuteGetTableSlowPath(
+                                    context.State,
+                                    table,
+                                    key,
+                                    cancellationToken
+                                );
+                            }
                         }
                         else
                         {
-                            // String replacement
-                            replacedBuilder.Clear();
-                            AppendReplacement(
-                                replacedBuilder,
-                                replacementText,
-                                s,
-                                sIdx,
-                                res,
-                                matchState
-                            );
-                            result = replacedBuilder.ToString();
-                        }
-                    }
-                    else if (repl.TryRead<LuaTable>(out var table))
-                    {
-                        var key = matchState.GetCapture(0);
+                            var func = repl.UnsafeRead<LuaFunction>();
+                            // Function call with captures as arguments
+                            var stack = context.State.Stack;
 
-                        if (!table.TryGetValue(key, out result) && table.Metatable != null)
-                        {
-                            result = await LuaVirtualMachine.ExecuteGetTableSlowPath(
-                                context.State,
-                                table,
-                                key,
+                            for (var k = 0; k < matchState.Level; k++)
+                            {
+                                stack.Push(matchState.GetCapture(k));
+                            }
+                            var retCount = await context.State.RunCoreAsync(
+                                func,
+                                matchState.Level,
+                                stack.Count - matchState.Level,
                                 cancellationToken
                             );
+                            using var results = context.State.ReadStack(retCount);
+                            result = results.Count > 0 ? results[0] : LuaValue.Nil;
                         }
-                    }
-                    else
-                    {
-                        var func = repl.UnsafeRead<LuaFunction>();
-                        // Function call with captures as arguments
-                        var stack = context.State.Stack;
-
-                        for (var k = 0; k < matchState.Level; k++)
+                        // Handle replacement result
+                        if (result.TryRead<string>(out var rs))
                         {
-                            stack.Push(matchState.GetCapture(k));
+                            builder.Append(rs);
                         }
-                        var retCount = await context.State.RunCoreAsync(
-                            func,
-                            matchState.Level,
-                            stack.Count - matchState.Level,
-                            cancellationToken
-                        );
-                        using var results = context.State.ReadStack(retCount);
-                        result = results.Count > 0 ? results[0] : LuaValue.Nil;
-                    }
-                    // Handle replacement result
-                    if (result.TryRead<string>(out var rs))
-                    {
-                        builder.Append(rs);
-                    }
-                    else if (result.TryRead<double>(out var rd))
-                    {
-                        AppendNumber(builder, rd, context.State.Platform.NumberFormat);
-                    }
-                    else if (!result.ToBoolean())
-                    {
-                        // False or nil means don't replace
-                        builder.Append(s.AsSpan(sIdx, res - sIdx));
-                    }
-                    else
-                    {
-                        throw new LuaRuntimeException(
-                            context.State,
-                            $"invalid replacement value (a {result.TypeToString()})"
-                        );
+                        else if (result.TryRead<double>(out var rd))
+                        {
+                            AppendNumber(builder, rd, context.State.Platform.NumberFormat);
+                        }
+                        else if (!result.ToBoolean())
+                        {
+                            // False or nil means don't replace
+                            builder.Append(s.AsSpan(sIdx, res - sIdx));
+                        }
+                        else
+                        {
+                            throw new LuaRuntimeException(
+                                context.State,
+                                $"invalid replacement value (a {result.TypeToString()})"
+                            );
+                        }
                     }
 
                     replaceCount++;
@@ -880,7 +866,7 @@ public sealed class StringLibrary
         bool find
     )
     {
-        MatchState matchState = new(context.State, s, pattern);
+        using var matchState = MatchState.Rent(context.State, s, pattern);
         var captures = matchState.Captures;
 
         // Check for anchor at start

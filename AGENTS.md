@@ -148,7 +148,9 @@ This fork implements Lua 5.2 plus a Lua 5.3 integer type plus Luau syntax. Where
 
 ## Important Notes
 
-- The library targets .NET 11 only (runtime-async); the `[AsyncMethodBuilder(typeof(LightAsync...))]` attributes stay commented out
+- The library targets .NET 11 only
+- Hot async methods use `[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]`. Do not enable the `runtime-async` compiler feature in `Lua.csproj`: it makes the compiler ignore that attribute
+- `LuaValue` must keep its payload in 8-byte fields. A byte buffer (`InlineArray`) is unaligned and stalls every value the VM writes
 - NFM-World-specific code (fixed-point math etc.) is behind `#if NFM_WORLD`, set by the `NfmWorld` MSBuild property. It defaults to true when `../NFMWorld.Math/NFMWorld.Math.csproj` exists; override with `-p:NfmWorld=true|false`
 - Uses C# 13 language features
 - Heavy use of unsafe code for performance

@@ -466,14 +466,9 @@ public class LuaState : IDisposable
     {
         var coreData = CoreData!;
         ref var callStack = ref coreData.CallStack;
-        var popFrame = callStack.Pop();
-        if (CurrentException != null)
-        {
-            ExceptionTrace.Push(popFrame);
-            CompleteExceptionTrace(callStack.Count);
-        }
-
-        coreData.Stack.PopUntil(popFrame.ReturnBase);
+        var returnBase = callStack.PeekRef().ReturnBase;
+        PopFrame(ref callStack);
+        coreData.Stack.PopUntil(returnBase);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -481,29 +476,34 @@ public class LuaState : IDisposable
     {
         var coreData = CoreData!;
         ref var callStack = ref coreData.CallStack;
-        var popFrame = callStack.Pop();
-        if (CurrentException != null)
-        {
-            ExceptionTrace.Push(popFrame);
-            CompleteExceptionTrace(callStack.Count);
-        }
-
-        {
-            coreData.Stack.PopUntil(frameBase);
-        }
+        PopFrame(ref callStack);
+        coreData.Stack.PopUntil(frameBase);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void PopCallStackFrame()
     {
-        var coreData = CoreData!;
-        ref var callStack = ref coreData.CallStack;
-        var popFrame = callStack.Pop();
+        PopFrame(ref CoreData!.CallStack);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    void PopFrame(ref FastStackCore<CallStackFrame> callStack)
+    {
+        // Reads the frame only for a pending exception: copying one that was just pushed stalls.
         if (CurrentException != null)
         {
-            ExceptionTrace.Push(popFrame);
-            CompleteExceptionTrace(callStack.Count);
+            TraceTopFrame(ref callStack);
+            return;
         }
+
+        callStack.Drop();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    void TraceTopFrame(ref FastStackCore<CallStackFrame> callStack)
+    {
+        ExceptionTrace.Push(callStack.Pop());
+        CompleteExceptionTrace(callStack.Count);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -654,7 +654,7 @@ public class LuaState : IDisposable
             return RunCoreAsync(function, argumentCount, returnBase, cancellationToken);
         return RunProtectedAsync(this, function, argumentCount, returnBase, cancellationToken);
 
-        //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+        [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
         static async ValueTask<int> RunProtectedAsync(
             LuaState state,
             LuaFunction function,
@@ -681,7 +681,7 @@ public class LuaState : IDisposable
         }
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     internal async ValueTask<int> RunCoreAsync(
         LuaFunction function,
         int argumentCount,
@@ -757,7 +757,7 @@ public class LuaState : IDisposable
             Volatile.Read(ref GlobalState.Debugger)?.ExecutionQuiesced();
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     internal async ValueTask<Exception> HandleErrorAsync(
         Exception exception,
         CancellationToken cancellationToken

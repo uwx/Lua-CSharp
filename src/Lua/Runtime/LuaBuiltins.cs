@@ -42,7 +42,7 @@ static class LuaBuiltins
     /// iterator; a table iterates with `next`;
     /// a function is its own iterator (classic `for x in f do` keeps working).
     /// </summary>
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public static async ValueTask<int> IterResolver(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
@@ -50,7 +50,7 @@ static class LuaBuiltins
     {
         var value = context.GetArgumentOrDefault(0);
 
-        if (value.TryGetMetamethod(context.GlobalState, Metamethods.Iter, out var metamethod))
+        if (value.TryGetMetamethod(context.GlobalState, MetamethodKeys.Iter, out var metamethod))
         {
             var results = await context.State.CallAsync(
                 metamethod,
@@ -67,7 +67,7 @@ static class LuaBuiltins
         }
 
         // As in Luau, `__call` takes precedence over plain table traversal.
-        if (value.TryGetMetamethod(context.GlobalState, Metamethods.Call, out _))
+        if (value.TryGetMetamethod(context.GlobalState, MetamethodKeys.Call, out _))
         {
             return context.Return(value, LuaValue.Nil, LuaValue.Nil);
         }
@@ -94,7 +94,7 @@ static class LuaBuiltins
     /// literal parts and the evaluated expressions as arguments; each is converted with the
     /// same rules as `tostring` (so `__tostring` and number formatting match).
     /// </summary>
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public static async ValueTask<int> InterpolationBuilder(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken

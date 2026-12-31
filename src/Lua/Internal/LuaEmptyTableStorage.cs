@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 namespace Lua.Internal;
 
@@ -7,61 +8,64 @@ namespace Lua.Internal;
 /// the moment any write happens, <see cref="LuaTable"/> promotes away from this instance to a
 /// concrete kind. Never mutated -- there is nothing to mutate.
 /// </summary>
-sealed class LuaEmptyTableStorage : ILuaTableStorage
+sealed class LuaEmptyTableStorage : LuaTableStorage
 {
     public static readonly LuaEmptyTableStorage Instance = new();
 
     LuaEmptyTableStorage() { }
 
-    public LuaTableStorageKind Kind => LuaTableStorageKind.Empty;
-    public int RawArrayLength => 0;
+    public override LuaTableStorageKind Kind => LuaTableStorageKind.Empty;
+    public override int RawArrayLength => 0;
 
-    public bool TryGetValue(in LuaValue key, out LuaValue value)
+    public override bool TryGetValue(in LuaValue key, out LuaValue value)
     {
         value = default;
         return false;
     }
 
-    public ref LuaValue FindValue(in LuaValue key) => ref System.Runtime.CompilerServices.Unsafe.NullRef<LuaValue>();
+    public override ref LuaValue FindValue(in LuaValue key) => ref Unsafe.NullRef<LuaValue>();
 
-    public void SetValue(in LuaValue key, in LuaValue value) => throw new UnreachableException();
+    public override ref LuaValue FindString(string key, uint hash, ref int slot) =>
+        ref Unsafe.NullRef<LuaValue>();
 
-    public void SetArrayValue(int index, in LuaValue value) => throw new UnreachableException();
+    public override void SetValue(in LuaValue key, in LuaValue value) => throw new UnreachableException();
 
-    public Span<LuaValue> ArraySpan => Span<LuaValue>.Empty;
+    public override void SetArrayValue(int index, in LuaValue value) => throw new UnreachableException();
 
-    public Memory<LuaValue> ArrayMemory => Memory<LuaValue>.Empty;
+    public override Span<LuaValue> ArraySpan => Span<LuaValue>.Empty;
 
-    public void EnsureArrayCapacityInPlace(int newCapacity) => throw new UnreachableException();
-    public bool HoldsKey(in LuaValue key) => false;
+    public override Memory<LuaValue> ArrayMemory => Memory<LuaValue>.Empty;
 
-    public int HashMapLiveCount => 0;
+    public override void EnsureArrayCapacityInPlace(int newCapacity) => throw new UnreachableException();
+    public override bool HoldsKey(in LuaValue key) => false;
 
-    public bool SlotHasKey(int slot, LuaValue key) => false;
+    public override int HashMapLiveCount => 0;
+
+    public override bool SlotHasKey(int slot, LuaValue key) => false;
     
-    public bool TryGetNext(in LuaValue key, out KeyValuePair<LuaValue, LuaValue> pair, out int slot)
+    public override bool TryGetNext(in LuaValue key, out KeyValuePair<LuaValue, LuaValue> pair, out int slot)
     {
         pair = default;
         slot = -1;
         return false;
     }
 
-    public bool TryGetNextFromSlot(int slot, out KeyValuePair<LuaValue, LuaValue> pair, out int nextSlot)
+    public override bool TryGetNextFromSlot(int slot, out KeyValuePair<LuaValue, LuaValue> pair, out int nextSlot)
     {
         pair = default;
         nextSlot = -1;
         return false;
     }
 
-    public void Clear() { }
+    public override void Clear() { }
 
-    public ILuaTableStorage Clone() => this;
+    public override LuaTableStorage Clone() => this;
 
-    public void CopyHashEntriesTo(List<KeyValuePair<LuaValue, LuaValue>> destination) { }
+    public override void CopyHashEntriesTo(List<KeyValuePair<LuaValue, LuaValue>> destination) { }
 
-    public int Version => 0;
+    public override int Version => 0;
 
-    public bool MoveNext(int expectedVersion, ref int index, out KeyValuePair<LuaValue, LuaValue> current)
+    public override bool MoveNext(int expectedVersion, ref int index, out KeyValuePair<LuaValue, LuaValue> current)
     {
         current = default;
         return false;

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Lua.Internal;
+using Lua.Internal.CompilerServices;
 using Lua.Runtime;
 #if NFM_WORLD
 using FixedMathSharp;
@@ -53,15 +54,42 @@ internal class UserDataObject : ILuaUserData
     public LuaTable? Metatable { get; set; }
 }
 
-#if NFM_WORLD
-// Sized for the largest inline payload, Vector3d (3 * 8 bytes).
-[InlineArray(24)]
-#else
-[InlineArray(8)]
-#endif
+/// <summary>
+/// The unboxed payload of a <see cref="LuaValue"/>. Built from 8-byte fields rather than a byte
+/// buffer so that it is aligned inside the value, and so that numbers are written and read as plain
+/// fields: going through memory costs a store-forwarding stall on every value the VM produces.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
 internal struct ValueUnion
 {
-    private byte _b;
+    internal long Bits;
+#if NFM_WORLD
+    // Room for the largest inline payload, Vector3d (3 * 8 bytes).
+    long bits1;
+    long bits2;
+#endif
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ValueUnion(long bits)
+    {
+        Unsafe.SkipInit(out this);
+        Bits = bits;
+    }
+
+#if NFM_WORLD
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ValueUnion Create<T>(in T value)
+        where T : unmanaged
+    {
+        Unsafe.SkipInit(out ValueUnion union);
+        Unsafe.As<ValueUnion, T>(ref union) = value;
+        return union;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal readonly T Read<T>()
+        where T : unmanaged => Unsafe.As<ValueUnion, T>(ref Unsafe.AsRef(in this));
+#endif
 }
 
 [StructLayout(LayoutKind.Auto)]
@@ -78,10 +106,10 @@ public readonly struct LuaValue : IEquatable<LuaValue>
     internal readonly ValueUnion valueUnion;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal double ReadAsDouble() => MemoryMarshal.Read<double>(valueUnion);
+    internal double ReadAsDouble() => BitConverter.Int64BitsToDouble(valueUnion.Bits);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal long ReadAsInt64() => MemoryMarshal.Read<long>(valueUnion);
+    internal long ReadAsInt64() => valueUnion.Bits;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal double ReadAsNumber() => Type == LuaValueType.Integer ? ReadAsInt64() : ReadAsDouble();
@@ -91,16 +119,16 @@ public readonly struct LuaValue : IEquatable<LuaValue>
 
 #if NFM_WORLD
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal Fixed64 ReadAsFixed64() => MemoryMarshal.Read<Fixed64>(valueUnion);
+    internal Fixed64 ReadAsFixed64() => valueUnion.Read<Fixed64>();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal Vector3d ReadAsF64Vector3() => MemoryMarshal.Read<Vector3d>(valueUnion);
+    internal Vector3d ReadAsF64Vector3() => valueUnion.Read<Vector3d>();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal f64AngleSingle ReadAsF64Angle() => MemoryMarshal.Read<f64AngleSingle>(valueUnion);
+    internal f64AngleSingle ReadAsF64Angle() => valueUnion.Read<f64AngleSingle>();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal f64Euler ReadAsF64Euler() => MemoryMarshal.Read<f64Euler>(valueUnion);
+    internal f64Euler ReadAsF64Euler() => valueUnion.Read<f64Euler>();
 #endif
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -111,8 +139,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
     {
         Type = type;
         this.referenceValue = referenceValue;
-        Unsafe.SkipInit(out valueUnion);
-        MemoryMarshal.Write(valueUnion, value);
+        valueUnion = new(BitConverter.DoubleToInt64Bits(value));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -120,8 +147,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
     {
         Type = type;
         this.referenceValue = referenceValue;
-        Unsafe.SkipInit(out valueUnion);
-        MemoryMarshal.Write(valueUnion, value);
+        valueUnion = new(value);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -954,8 +980,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
     {
         Type = LuaValueType.Fixed64;
         referenceValue = null;
-        Unsafe.SkipInit(out valueUnion);
-        MemoryMarshal.Write(valueUnion, value);
+        valueUnion = ValueUnion.Create(value);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -963,8 +988,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
     {
         Type = LuaValueType.Fixed64Vector3;
         referenceValue = null;
-        Unsafe.SkipInit(out valueUnion);
-        MemoryMarshal.Write(valueUnion, value);
+        valueUnion = ValueUnion.Create(value);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -972,8 +996,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
     {
         Type = LuaValueType.Fixed64Angle;
         referenceValue = null;
-        Unsafe.SkipInit(out valueUnion);
-        MemoryMarshal.Write(valueUnion, value);
+        valueUnion = ValueUnion.Create(value);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -981,8 +1004,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
     {
         Type = LuaValueType.Fixed64Euler;
         referenceValue = null;
-        Unsafe.SkipInit(out valueUnion);
-        MemoryMarshal.Write(valueUnion, value);
+        valueUnion = ValueUnion.Create(value);
     }
 
 #endif
@@ -1343,7 +1365,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken)
     {
-        if (this.TryGetMetamethod(context.GlobalState, Metamethods.ToString, out var metamethod))
+        if (this.TryGetMetamethod(context.GlobalState, MetamethodKeys.ToString, out var metamethod))
         {
             return CallMetamethodAsync(context.State, metamethod, this, cancellationToken);
         }
@@ -1353,7 +1375,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             return new(1);
         }
 
-        //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+        [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
         static async ValueTask<int> CallMetamethodAsync(
             LuaState state,
             LuaValue metamethod,

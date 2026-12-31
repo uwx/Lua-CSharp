@@ -25,16 +25,16 @@ namespace Lua.Internal;
 /// physical inline buffer could technically hold them).
 /// </para>
 /// </summary>
-sealed class LuaSmallArrayTableStorage : ILuaTableStorage
+sealed class LuaSmallArrayTableStorage : LuaTableStorage
 {
     public const int Capacity = 8;
 
     InlineArray8<LuaValue> buffer;
 
-    public LuaTableStorageKind Kind => LuaTableStorageKind.SmallArray;
-    public int RawArrayLength => 8;
+    public override LuaTableStorageKind Kind => LuaTableStorageKind.SmallArray;
+    public override int RawArrayLength => 8;
 
-    public bool TryGetValue(in LuaValue key, out LuaValue value)
+    public override bool TryGetValue(in LuaValue key, out LuaValue value)
     {
         if (LuaTableArrayPart.TryGetIndex(key, Capacity, out var index))
         {
@@ -46,7 +46,7 @@ sealed class LuaSmallArrayTableStorage : ILuaTableStorage
         return false;
     }
 
-    public ref LuaValue FindValue(in LuaValue key)
+    public override ref LuaValue FindValue(in LuaValue key)
     {
         if (LuaTableArrayPart.TryGetIndex(key, Capacity, out var index))
         {
@@ -56,10 +56,13 @@ sealed class LuaSmallArrayTableStorage : ILuaTableStorage
         return ref Unsafe.NullRef<LuaValue>();
     }
 
+    public override ref LuaValue FindString(string key, uint hash, ref int slot) =>
+        ref Unsafe.NullRef<LuaValue>();
+
     /// <summary>Only ever reached with a key the caller has already decided fits (the indexer routes
     /// array-range keys to <see cref="SetArrayValue"/> and promotes everything else out of this kind), so
     /// the physical 8-slot bound is the whole check.</summary>
-    public void SetValue(in LuaValue key, in LuaValue value)
+    public override void SetValue(in LuaValue key, in LuaValue value)
     {
         if (LuaTableArrayPart.TryGetIndex(key, Capacity, out var index))
         {
@@ -67,20 +70,20 @@ sealed class LuaSmallArrayTableStorage : ILuaTableStorage
         }
     }
 
-    public void SetArrayValue(int index, in LuaValue value)
+    public override void SetArrayValue(int index, in LuaValue value)
     {
         EnsureArrayCapacityInPlace(index);
         MemoryMarshalEx.UnsafeElementAt<LuaValue>(buffer, index - 1) = value;
     }
 
-    public Span<LuaValue> ArraySpan => buffer;
+    public override Span<LuaValue> ArraySpan => buffer;
 
-    public Memory<LuaValue> ArrayMemory =>
+    public override Memory<LuaValue> ArrayMemory =>
         throw new UnreachableException(
             "LuaTable must promote a LuaSmallArrayTableStorage before requesting a Memory<LuaValue>."
         );
 
-    public void EnsureArrayCapacityInPlace(int newCapacity)
+    public override void EnsureArrayCapacityInPlace(int newCapacity)
     {
 #if DEBUG
         if (newCapacity > Capacity)
@@ -99,18 +102,18 @@ sealed class LuaSmallArrayTableStorage : ILuaTableStorage
         return;
     }
 
-    public bool HoldsKey(in LuaValue key) =>
+    public override bool HoldsKey(in LuaValue key) =>
         LuaTableArrayPart.TryGetIndex(key, Capacity, out _);
 
-    public int HashMapLiveCount => 0;
+    public override int HashMapLiveCount => 0;
 
-    public bool SlotHasKey(int slot, LuaValue key) => false;
+    public override bool SlotHasKey(int slot, LuaValue key) => false;
 
     /// <summary>Array-only: nil resumes at the first slot, an array-range integer just past it. Nothing
     /// else has a position in this kind, so nothing else has a successor either. The slot is always -1
     /// -- there is no hash part to hold a cursor into, and an array entry needs none (its own integer
     /// key is its position).</summary>
-    public bool TryGetNext(in LuaValue key, out KeyValuePair<LuaValue, LuaValue> pair, out int slot)
+    public override bool TryGetNext(in LuaValue key, out KeyValuePair<LuaValue, LuaValue> pair, out int slot)
     {
         slot = -1;
         if (!LuaTableArrayPart.TryGetNextStart(key, Capacity, out var start))
@@ -133,29 +136,29 @@ sealed class LuaSmallArrayTableStorage : ILuaTableStorage
         return false;
     }
 
-    public bool TryGetNextFromSlot(int slot, out KeyValuePair<LuaValue, LuaValue> pair, out int nextSlot)
+    public override bool TryGetNextFromSlot(int slot, out KeyValuePair<LuaValue, LuaValue> pair, out int nextSlot)
     {
         pair = default;
         nextSlot = -1;
         return false;
     }
 
-    public void Clear() => ((Span<LuaValue>)buffer).Clear();
+    public override void Clear() => ((Span<LuaValue>)buffer).Clear();
 
-    public ILuaTableStorage Clone()
+    public override LuaTableStorage Clone()
     {
         var clone = new LuaSmallArrayTableStorage();
         ((ReadOnlySpan<LuaValue>)buffer).CopyTo(clone.buffer);
         return clone;
     }
 
-    public void CopyHashEntriesTo(List<KeyValuePair<LuaValue, LuaValue>> destination) { }
+    public override void CopyHashEntriesTo(List<KeyValuePair<LuaValue, LuaValue>> destination) { }
 
-    public int Version => 0;
+    public override int Version => 0;
 
     /// <summary>The whole array part, under the same 0-based-slot cursor
     /// <see cref="LuaTableArrayPart.MoveNext"/> uses (there is no hash part after it to carry on into).</summary>
-    public bool MoveNext(int expectedVersion, ref int index, out KeyValuePair<LuaValue, LuaValue> current)
+    public override bool MoveNext(int expectedVersion, ref int index, out KeyValuePair<LuaValue, LuaValue> current)
     {
         var span = ArraySpan;
         for (var i = index; i < span.Length; i++)

@@ -49,7 +49,7 @@ public sealed class ModuleLibrary
         return RequireAsync(context, arg0, loaded, loadedTable, cancellationToken);
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     static async ValueTask<int> RequireAsync(
         LuaFunctionExecutionContext context,
         string arg0,
@@ -128,7 +128,7 @@ public sealed class ModuleLibrary
     static readonly string[] Extensions = [".luau", ".lua"];
     static readonly string[] InitFiles = ["init.luau", "init.lua"];
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     static async ValueTask<int> RequireByStringAsync(
         LuaFunctionExecutionContext context,
         string arg0,
@@ -308,7 +308,7 @@ public sealed class ModuleLibrary
             ? closure.UpValues[0]
             : context.GlobalState.Environment["package"];
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     internal static async ValueTask<(string? FileName, string? Error)> FindFile(
         LuaState state,
         LuaValue package,
@@ -390,7 +390,7 @@ public sealed class ModuleLibrary
         return (null, errors?.ToString() ?? "");
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     internal static async ValueTask<(LuaFunction Function, LuaValue Data)> FindLoader(
         LuaState state,
         LuaValue package,
@@ -438,7 +438,7 @@ public sealed class ModuleLibrary
         throw new LuaRuntimeException(state, $"module '{name}' not found:{errors}");
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<int> SearcherPreload(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken

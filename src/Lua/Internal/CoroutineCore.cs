@@ -93,7 +93,7 @@ class CoroutineCore(LuaState state, LuaFunction function, bool isProtectedMode)
             flags & ~ValueTaskSourceOnCompletedFlags.UseSchedulingContext
         );
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     internal async ValueTask<int> ResumeAsyncCore(
         LuaStack stack,
         int argCount,
@@ -437,7 +437,7 @@ class CoroutineCore(LuaState state, LuaFunction function, bool isProtectedMode)
         }
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     internal async ValueTask<int> YieldAsyncCore(
         LuaStack stack,
         int argCount,

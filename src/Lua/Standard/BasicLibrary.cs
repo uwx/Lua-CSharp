@@ -135,7 +135,7 @@ public sealed class BasicLibrary
         return new(context.Return());
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<int> DoFile(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
@@ -179,7 +179,7 @@ public sealed class BasicLibrary
 
         if (context.GlobalState.TryGetMetatable(arg0, out var metatable))
         {
-            if (metatable.TryGetValue(Metamethods.Metatable, out var metaMetatable))
+            if (metatable.TryGetValue(MetamethodKeys.Metatable, out var metaMetatable))
             {
                 return new(context.Return(metaMetatable));
             }
@@ -194,7 +194,7 @@ public sealed class BasicLibrary
         }
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<int> IPairs(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
@@ -205,7 +205,7 @@ public sealed class BasicLibrary
         // If table has a metamethod __ipairs, calls it with table as argument and returns the first three results from the call.
         if (
             context.State.GlobalState.TryGetMetatable(arg0, out var metaTable)
-            && metaTable.TryGetValue(Metamethods.IPairs, out var metamethod)
+            && metaTable.TryGetValue(MetamethodKeys.IPairs, out var metamethod)
         )
         {
             var stack = context.State.Stack;
@@ -271,7 +271,7 @@ public sealed class BasicLibrary
         }
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<int> Load(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
@@ -418,7 +418,7 @@ public sealed class BasicLibrary
         }
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<int> Pairs(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
@@ -429,7 +429,7 @@ public sealed class BasicLibrary
         // If table has a metamethod __pairs, calls it with table as argument and returns the first three results from the call.
         if (
             context.State.GlobalState.TryGetMetatable(arg0, out var metaTable)
-            && metaTable.TryGetValue(Metamethods.Pairs, out var metamethod)
+            && metaTable.TryGetValue(MetamethodKeys.Pairs, out var metamethod)
         )
         {
             var stack = context.State.Stack;
@@ -463,7 +463,7 @@ public sealed class BasicLibrary
         return context.Return(PairsIterator, arg0, LuaValue.Nil);
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<int> PCall(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
@@ -514,7 +514,7 @@ public sealed class BasicLibrary
         }
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<int> Print(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
@@ -674,7 +674,7 @@ public sealed class BasicLibrary
             );
         }
 
-        if (arg0.Metatable != null && arg0.Metatable.TryGetValue(Metamethods.Metatable, out _))
+        if (arg0.Metatable != null && arg0.Metatable.TryGetValue(MetamethodKeys.Metatable, out _))
         {
             throw new LuaRuntimeException(context.State, "cannot change a protected metatable");
         }
@@ -800,7 +800,7 @@ public sealed class BasicLibrary
         );
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<int> XPCall(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken

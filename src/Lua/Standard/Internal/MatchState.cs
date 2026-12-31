@@ -1,6 +1,8 @@
+using System.Text;
+
 namespace Lua.Standard.Internal;
 
-sealed class MatchState(LuaState state, string source, string pattern)
+sealed class MatchState : IDisposable
 {
     internal const int LuaMaxCaptures = 32;
     const int CapUnfinished = -1;
@@ -19,12 +21,48 @@ sealed class MatchState(LuaState state, string source, string pattern)
     }
 
     // Byte strings use the C locale: classes only match ASCII, bytes 0x80-0xFF never belong to a class.
-    readonly bool byteStrings = state.Platform.StringMode == LuaStringMode.Bytes;
+    bool byteStrings;
 
-    public readonly LuaState State = state;
-    public readonly string Source = source;
-    public readonly string Pattern = pattern;
-    public int Level = 0;
+    public LuaState State = null!;
+    public string Source = null!;
+    public string Pattern = null!;
+    public int Level;
+
+    /// <summary>Scratch space for building a result, empty when rented.</summary>
+    public readonly StringBuilder Output = new();
+
+    const int MaxRetainedOutput = 4096;
+
+    /// <summary>
+    /// Takes the state's idle instance, or creates one when a match is already in progress (a
+    /// callback of <c>gsub</c> can start another). Disposing gives it back.
+    /// </summary>
+    public static MatchState Rent(LuaState state, string source, string pattern)
+    {
+        var globalState = state.GlobalState;
+        var result = globalState.IdleMatchState ?? new();
+        globalState.IdleMatchState = null;
+        result.byteStrings = state.Platform.StringMode == LuaStringMode.Bytes;
+        result.State = state;
+        result.Source = source;
+        result.Pattern = pattern;
+        result.Level = 0;
+        result.MatchDepth = MaxCalls;
+        return result;
+    }
+
+    public void Dispose()
+    {
+        var globalState = State.GlobalState;
+        State = null!;
+        Source = null!;
+        Pattern = null!;
+        Output.Clear();
+        if (Output.Capacity <= MaxRetainedOutput)
+        {
+            globalState.IdleMatchState = this;
+        }
+    }
 
     // Only slots below Level are live; StartCapture initializes them before use.
     internal readonly Capture[] Captures = new Capture[LuaMaxCaptures];

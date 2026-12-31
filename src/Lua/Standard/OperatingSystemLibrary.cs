@@ -232,7 +232,7 @@ public sealed class OperatingSystemLibrary
         }
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     static async ValueTask<int> TimeWithMetatableAsync(
         LuaFunctionExecutionContext context,
         LuaTable table,

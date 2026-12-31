@@ -68,7 +68,7 @@ static class DateTimeHelper
         );
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public static async ValueTask<LuaValue> GetTimeAsync(
         LuaState state,
         LuaTable table,

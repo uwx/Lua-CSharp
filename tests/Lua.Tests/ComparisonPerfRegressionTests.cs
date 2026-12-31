@@ -3,13 +3,11 @@ using Lua.Standard;
 
 namespace Lua.Tests;
 
-// Regression tests for the interpreter comparison fast paths and the inline
-// metamethod cache:
+// Regression tests for the interpreter comparison fast paths and metamethod lookup:
 //   - LuaVirtualMachine OP_EQ now follows Lua 5.2 __eq semantics (only same-kind
 //     table/userdata operands that carry a metatable may consult a metamethod), so
 //     mixed-type and primitive comparisons skip the metamethod probe entirely.
-//   - LuaGlobalState.TryGetCachedMetamethod caches (metatable, name) resolutions;
-//     the cache is invalidated on setmetatable and on "__"-prefixed table writes.
+//   - changing a metatable or its metamethods takes effect on the next comparison.
 public class ComparisonPerfRegressionTests
 {
     static LuaState CreateState()
@@ -73,12 +71,12 @@ public class ComparisonPerfRegressionTests
             """
         );
 
-        Assert.That(result[0].ToBoolean(), Is.False); // cached under the old __eq
-        Assert.That(result[1].ToBoolean(), Is.True); // overwrite invalidated the cache
+        Assert.That(result[0].ToBoolean(), Is.False); // the old __eq
+        Assert.That(result[1].ToBoolean(), Is.True); // the overwrite takes effect
     }
 
     [Test]
-    public async Task Setmetatable_InvalidatesMetamethodCache()
+    public async Task Setmetatable_ChangesEqMetamethod()
     {
         var state = CreateState();
         var result = await state.DoStringAsync(

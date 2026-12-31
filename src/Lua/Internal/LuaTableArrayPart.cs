@@ -1,7 +1,9 @@
+using System.Runtime.CompilerServices;
+
 namespace Lua.Internal;
 
 /// <summary>
-/// The heap-array-backed array part shared by the three <see cref="ILuaTableStorage"/> kinds that
+/// The heap-array-backed array part shared by the three <see cref="LuaTableStorage"/> kinds that
 /// own a real <c>LuaValue[]</c> (<see cref="LuaArrayTableStorage"/>, <see cref="LuaStringAndArrayTableStorage"/>,
 /// <see cref="LuaValueTableStorage"/>). Ported from the pre-split <c>LuaTable</c>'s own array field
 /// plus its grow/insert/removeAt/span/memory logic, so the three storages don't each carry a copy.
@@ -62,24 +64,28 @@ struct LuaTableArrayPart
 
     /// <summary>
     /// The 1-origin array slot <paramref name="key"/> names, if it names one: an integral number in
-    /// <c>[1, arrayLength]</c>, in either numeric representation (<see cref="LuaValue.TryReadNumber"/>
-    /// covers <c>Integer</c> and <c>Number</c> alike). This is the very guard the indexer's write path
+    /// <c>[1, arrayLength]</c>, in either numeric representation (<c>Integer</c> and
+    /// <c>Number</c> alike). This is the very guard the indexer's write path
     /// applies before routing a key into the array part, and every array read and write has to apply
     /// exactly it. A storage that instead switched on the key's <c>Type</c> would disagree with the write
     /// that put the value there -- most visibly for a <c>Number</c>, whose union holds a double, so
     /// reading it as an integer reinterprets those bits instead of converting the number.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool TryGetIndex(in LuaValue key, int arrayLength, out int index)
     {
-        if (
-            key.TryReadNumber(out var number)
-            && MathEx.IsInteger(number)
-            && number > 0
-            && number <= arrayLength
-        )
+        if (key.Type is LuaValueType.Integer)
         {
+            var integer = key.ReadAsInt64();
+            index = (int)integer;
+            return (ulong)(integer - 1) < (ulong)arrayLength;
+        }
+
+        if (key.Type is LuaValueType.Number)
+        {
+            var number = key.ReadAsDouble();
             index = (int)number;
-            return true;
+            return index == number && (uint)(index - 1) < (uint)arrayLength;
         }
 
         index = 0;

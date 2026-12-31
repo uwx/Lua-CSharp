@@ -10,7 +10,7 @@ namespace Lua.Internal;
 /// <see cref="LuaValue"/>, accepting the loss of the 48-byte bare-string fast representation. This is
 /// rare in practice.
 /// </summary>
-sealed class LuaValueTableStorage : ILuaTableStorage
+sealed class LuaValueTableStorage : LuaTableStorage
 {
     LuaTableArrayPart part;
     LuaValueDictionary dictionary;
@@ -27,14 +27,14 @@ sealed class LuaValueTableStorage : ILuaTableStorage
         this.dictionary = dictionary;
     }
 
-    public LuaTableStorageKind Kind => LuaTableStorageKind.Value;
-    public int RawArrayLength => part.Length;
+    public override LuaTableStorageKind Kind => LuaTableStorageKind.Value;
+    public override int RawArrayLength => part.Length;
 
     /// <summary>Array part first, then the dictionary. This is the only kind whose two parts can both
     /// hold integer keys -- <see cref="EnsureArrayCapacityInPlace"/> moves one out of the dictionary and
     /// into the array as the array grows over it -- so an integer key the array covers is no longer in
     /// the dictionary, and a dictionary-only lookup would report it missing.</summary>
-    public bool TryGetValue(in LuaValue key, out LuaValue value)
+    public override bool TryGetValue(in LuaValue key, out LuaValue value)
     {
         if (LuaTableArrayPart.TryGetIndex(key, part.Length, out var index))
         {
@@ -47,7 +47,7 @@ sealed class LuaValueTableStorage : ILuaTableStorage
 
     /// <summary>Array part first, mirroring <see cref="TryGetValue"/>: a caller that got a dictionary ref
     /// for a key the array part holds would write a second copy of it.</summary>
-    public ref LuaValue FindValue(in LuaValue key)
+    public override ref LuaValue FindValue(in LuaValue key)
     {
         if (LuaTableArrayPart.TryGetIndex(key, part.Length, out var index))
         {
@@ -57,13 +57,16 @@ sealed class LuaValueTableStorage : ILuaTableStorage
         return ref dictionary.FindValue(key, out _);
     }
 
-    public void SetValue(in LuaValue key, in LuaValue value) => dictionary[key] = value;
+    public override ref LuaValue FindString(string key, uint hash, ref int slot) =>
+        ref dictionary.FindString(key, hash, ref slot);
+
+    public override void SetValue(in LuaValue key, in LuaValue value) => dictionary[key] = value;
 
     /// <summary>Grows for the write itself, through <see cref="EnsureArrayCapacityInPlace"/> rather than
     /// <c>part.EnsureCapacity</c>: growing here is also what migrates integer keys out of the dictionary
     /// once the array reaches over them, and the write has to land on top of that migration (an
     /// update of an existing key would otherwise be overwritten by the migrated old value).</summary>
-    public void SetArrayValue(int index, in LuaValue value)
+    public override void SetArrayValue(int index, in LuaValue value)
     {
         // Include the last slot: consecutive keys beyond the array may already be in the
         // dictionary. Interior writes do not need that lookup.
@@ -75,15 +78,15 @@ sealed class LuaValueTableStorage : ILuaTableStorage
         part.Set(index, value);
     }
 
-    public Span<LuaValue> ArraySpan => part.AsSpan();
+    public override Span<LuaValue> ArraySpan => part.AsSpan();
 
-    public Memory<LuaValue> ArrayMemory => part.AsMemory();
+    public override Memory<LuaValue> ArrayMemory => part.AsMemory();
 
     /// <summary>Grows the array part in place, then -- exactly like the pre-split <c>LuaTable.GrowArray</c>
     /// -- migrates any integer keys from the generic dictionary that now fall within the grown
     /// array's range. Only this kind needs that migration: it is the only one with both an array part
     /// and a dictionary that can hold integer keys.</summary>
-    public void EnsureArrayCapacityInPlace(int newCapacity)
+    public override void EnsureArrayCapacityInPlace(int newCapacity)
     {
         var prevLength = part.Length;
         var d = dictionary;
@@ -146,23 +149,23 @@ sealed class LuaValueTableStorage : ILuaTableStorage
         return false;
     }
 
-    public bool HoldsKey(in LuaValue key) =>
+    public override bool HoldsKey(in LuaValue key) =>
         LuaTableArrayPart.TryGetIndex(key, part.Length, out _) || dictionary.FindSlot(key) >= 0;
 
     internal int HashEntryCount => dictionary.Count;
 
-    public int HashMapLiveCount => dictionary.LiveCount;
+    public override int HashMapLiveCount => dictionary.LiveCount;
 
     /// <summary>A hash slot here is a slot in the generic dictionary, where this kind keeps every hash
     /// key -- string keys included (see the class comment).</summary>
-    public bool SlotHasKey(int slot, LuaValue key) => dictionary.SlotHasKey(slot, key);
+    public override bool SlotHasKey(int slot, LuaValue key) => dictionary.SlotHasKey(slot, key);
 
     /// <summary>Array part first, then the dictionary. A string key only ever resumes within the
     /// dictionary -- it cannot live in the array, so it has no position there to resume from. The slot
     /// is -1 only for an entry taken from the array part: this kind is where a walk crossing from the
     /// array part into the dictionary matters most, because the dictionary is the only part of it a
     /// caller cannot cheaply resume in (an integer key out of array range hashes like any other).</summary>
-    public bool TryGetNext(in LuaValue key, out KeyValuePair<LuaValue, LuaValue> pair, out int slot)
+    public override bool TryGetNext(in LuaValue key, out KeyValuePair<LuaValue, LuaValue> pair, out int slot)
     {
         if (key.Type is LuaValueType.String)
         {
@@ -185,28 +188,28 @@ sealed class LuaValueTableStorage : ILuaTableStorage
 
     /// <summary><paramref name="slot"/> holds the control key itself (the caller validated it with
     /// <see cref="SlotHasKey"/>), so the walk resumes at the entry after it.</summary>
-    public bool TryGetNextFromSlot(int slot, out KeyValuePair<LuaValue, LuaValue> pair, out int nextSlot) =>
+    public override bool TryGetNextFromSlot(int slot, out KeyValuePair<LuaValue, LuaValue> pair, out int nextSlot) =>
         dictionary.TryGetFirstFrom(slot + 1, out pair, out nextSlot);
 
-    public void Clear()
+    public override void Clear()
     {
         part.AsSpan().Clear();
         dictionary.Clear();
     }
 
-    public ILuaTableStorage Clone() => new LuaValueTableStorage(part.Clone(), dictionary.Clone());
+    public override LuaTableStorage Clone() => new LuaValueTableStorage(part.Clone(), dictionary.Clone());
 
-    public void CopyHashEntriesTo(List<KeyValuePair<LuaValue, LuaValue>> destination) =>
+    public override void CopyHashEntriesTo(List<KeyValuePair<LuaValue, LuaValue>> destination) =>
         dictionary.CopyAllEntriesTo(destination);
 
-    public int Version => dictionary.Version;
+    public override int Version => dictionary.Version;
 
     /// <summary>
     /// Both phases under one cursor: array slots <c>[0, part.Length)</c>, then dictionary entries with
     /// the array length added to their own cursor. Exhausting the array part leaves the cursor at
     /// exactly <c>part.Length</c>, which is the dictionary's cursor 0.
     /// </summary>
-    public bool MoveNext(int expectedVersion, ref int index, out KeyValuePair<LuaValue, LuaValue> current)
+    public override bool MoveNext(int expectedVersion, ref int index, out KeyValuePair<LuaValue, LuaValue> current)
     {
         var length = part.Length;
         if (index < length)

@@ -5,7 +5,7 @@ namespace Lua.Internal;
 
 /// <summary>Heap array + string-keyed hash part. The Sx call-site-literal shape: UI descriptors mix
 /// positional children (array part) with named props (string part) in the same table literal.</summary>
-sealed class LuaStringAndArrayTableStorage : ILuaTableStorage
+sealed class LuaStringAndArrayTableStorage : LuaTableStorage
 {
     LuaTableArrayPart part;
     internal LuaStringDictionary strings;
@@ -22,10 +22,10 @@ sealed class LuaStringAndArrayTableStorage : ILuaTableStorage
         this.strings = strings;
     }
 
-    public LuaTableStorageKind Kind => LuaTableStorageKind.StringAndArray;
-    public int RawArrayLength => part.Length;
+    public override LuaTableStorageKind Kind => LuaTableStorageKind.StringAndArray;
+    public override int RawArrayLength => part.Length;
 
-    public bool TryGetValue(in LuaValue key, out LuaValue value)
+    public override bool TryGetValue(in LuaValue key, out LuaValue value)
     {
         if (key.Type is LuaValueType.String)
         {
@@ -42,7 +42,7 @@ sealed class LuaStringAndArrayTableStorage : ILuaTableStorage
         return false;
     }
 
-    public ref LuaValue FindValue(in LuaValue key)
+    public override ref LuaValue FindValue(in LuaValue key)
     {
         if (key.Type is LuaValueType.String)
         {
@@ -57,7 +57,10 @@ sealed class LuaStringAndArrayTableStorage : ILuaTableStorage
         return ref Unsafe.NullRef<LuaValue>();
     }
 
-    public void SetValue(in LuaValue key, in LuaValue value)
+    public override ref LuaValue FindString(string key, uint hash, ref int slot) =>
+        ref strings.FindValue(key, hash, ref slot);
+
+    public override void SetValue(in LuaValue key, in LuaValue value)
     {
         if (key.Type is LuaValueType.String)
         {
@@ -71,34 +74,34 @@ sealed class LuaStringAndArrayTableStorage : ILuaTableStorage
         }
     }
 
-    /// <summary>Grows for the write itself (<see cref="ILuaTableStorage.SetArrayValue"/>).</summary>
-    public void SetArrayValue(int index, in LuaValue value)
+    /// <summary>Grows for the write itself (<see cref="LuaTableStorage.SetArrayValue"/>).</summary>
+    public override void SetArrayValue(int index, in LuaValue value)
     {
         part.EnsureCapacity(index);
         part.Set(index, value);
     }
 
-    public Span<LuaValue> ArraySpan => part.AsSpan();
+    public override Span<LuaValue> ArraySpan => part.AsSpan();
 
-    public Memory<LuaValue> ArrayMemory => part.AsMemory();
+    public override Memory<LuaValue> ArrayMemory => part.AsMemory();
 
-    public void EnsureArrayCapacityInPlace(int newCapacity) => part.EnsureCapacity(newCapacity);
+    public override void EnsureArrayCapacityInPlace(int newCapacity) => part.EnsureCapacity(newCapacity);
 
-    public bool HoldsKey(in LuaValue key) =>
+    public override bool HoldsKey(in LuaValue key) =>
         key.Type is LuaValueType.String
             ? strings.FindSlot(key.ReadAsString()) >= 0
             : LuaTableArrayPart.TryGetIndex(key, part.Length, out _);
 
-    public int HashMapLiveCount => strings.LiveCount;
+    public override int HashMapLiveCount => strings.LiveCount;
 
-    public bool SlotHasKey(int slot, LuaValue key) => key.Type == LuaValueType.String && strings.SlotHasKey(slot, key.ReadAsString());
+    public override bool SlotHasKey(int slot, LuaValue key) => key.Type == LuaValueType.String && strings.SlotHasKey(slot, key.ReadAsString());
 
     /// <summary>Array part first, then the string part. A string key only ever resumes within the
     /// string part -- it cannot live in the array, so it has no position there to resume from. The slot
     /// is -1 only for an entry taken from the array part: the walk crossing from there into the string
     /// part reports the string slot it landed in, which is what lets a caller resume in the hash part
     /// without re-hashing the control key.</summary>
-    public bool TryGetNext(in LuaValue key, out KeyValuePair<LuaValue, LuaValue> pair, out int slot)
+    public override bool TryGetNext(in LuaValue key, out KeyValuePair<LuaValue, LuaValue> pair, out int slot)
     {
         if (key.Type is LuaValueType.String)
         {
@@ -131,28 +134,28 @@ sealed class LuaStringAndArrayTableStorage : ILuaTableStorage
 
     /// <summary><paramref name="slot"/> holds the control key itself (the caller validated it with
     /// <see cref="SlotHasKey"/>), so the walk resumes at the entry after it.</summary>
-    public bool TryGetNextFromSlot(int slot, out KeyValuePair<LuaValue, LuaValue> pair, out int nextSlot)
+    public override bool TryGetNextFromSlot(int slot, out KeyValuePair<LuaValue, LuaValue> pair, out int nextSlot)
         => strings.TryGetFirstFrom(slot + 1, out pair, out nextSlot);
 
-    public void Clear()
+    public override void Clear()
     {
         part.AsSpan().Clear();
         strings.Clear();
     }
 
-    public ILuaTableStorage Clone() => new LuaStringAndArrayTableStorage(part.Clone(), strings.Clone());
+    public override LuaTableStorage Clone() => new LuaStringAndArrayTableStorage(part.Clone(), strings.Clone());
 
-    public void CopyHashEntriesTo(List<KeyValuePair<LuaValue, LuaValue>> destination)
+    public override void CopyHashEntriesTo(List<KeyValuePair<LuaValue, LuaValue>> destination)
         => strings.CopyAllEntriesTo(destination);
 
-    public int Version => strings.Version;
+    public override int Version => strings.Version;
 
     /// <summary>
     /// Both phases under one cursor: array slots <c>[0, part.Length)</c>, then string entries with the
     /// array length added to their own cursor. Exhausting the array part leaves the cursor at exactly
     /// <c>part.Length</c>, which is the string part's cursor 0.
     /// </summary>
-    public bool MoveNext(int expectedVersion, ref int index, out KeyValuePair<LuaValue, LuaValue> current)
+    public override bool MoveNext(int expectedVersion, ref int index, out KeyValuePair<LuaValue, LuaValue> current)
     {
         var length = part.Length;
         if (index < length)

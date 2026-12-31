@@ -173,7 +173,7 @@ public static class LuaStateExtensions
     }
 
     /// <summary>Executes a file whose path is .NET text, including in byte-string mode.</summary>
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public static async ValueTask<int> DoFileAsync(
         this LuaState state,
         string path,
@@ -189,7 +189,7 @@ public static class LuaStateExtensions
     }
 
     /// <summary>Executes a file whose path is .NET text, including in byte-string mode.</summary>
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public static async ValueTask<LuaValue[]> DoFileAsync(
         this LuaState state,
         string path,
@@ -202,7 +202,7 @@ public static class LuaStateExtensions
         return results.AsSpan().ToArray();
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public static async ValueTask<int> ExecuteAsync(
         this LuaState state,
         LuaClosure closure,
@@ -216,7 +216,7 @@ public static class LuaStateExtensions
         return results.Count;
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public static async ValueTask<LuaValue[]> ExecuteAsync(
         this LuaState state,
         LuaClosure closure,
@@ -630,7 +630,7 @@ public static class LuaStateExtensions
         );
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public static async ValueTask<LuaValue> GetTableAsync(
         this LuaState state,
         LuaValue table,
@@ -748,7 +748,7 @@ public static class LuaStateExtensions
             return LuaVirtualMachine.Call(state, funcIndex, returnBase, cancellationToken);
         return Impl(state, funcIndex, returnBase, cancellationToken);
 
-        //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+        [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
         static async ValueTask<int> Impl(
             LuaState state,
             int funcIndex,
@@ -810,6 +810,7 @@ public static class LuaStateExtensions
     }
 
     /// <summary>Calls the function at <paramref name="funcIndex"/> with the arguments above it, removing both.</summary>
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     static async ValueTask<LuaValue[]> CallPushedAsync(
         LuaState state,
         int funcIndex,

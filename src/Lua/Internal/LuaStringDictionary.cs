@@ -193,7 +193,7 @@ struct LuaStringDictionary
     }
     
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static uint ComputeHash(string key)
+    internal static uint ComputeHash(string key)
     {
         return (uint)key.GetHashCode();
     }
@@ -210,8 +210,38 @@ struct LuaStringDictionary
     /// reports its slot through <paramref name="index"/>; on a miss returns
     /// <see cref="Unsafe.NullRef{T}"/> and sets <paramref name="index"/> to -1.
     /// </summary>
+    internal ref LuaValue FindValue(string key, out int index) =>
+        ref Probe(key, ComputeHash(key), out index);
+
+    /// <summary>
+    /// Finds a key whose hash is already known, trying the entry at <paramref name="slot"/> first and
+    /// updating it when the key turns up in another one.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref LuaValue FindValue(string key, uint hash, ref int slot)
+    {
+        var entries = _entries;
+        var guess = slot;
+        if (
+            entries != null
+            && (uint)guess < (uint)entries.Length
+            && ReferenceEquals(entries[guess].key, key)
+        )
+        {
+            return ref entries[guess].value;
+        }
+
+        ref var value = ref Probe(key, hash, out var index);
+        if (index >= 0)
+        {
+            slot = index;
+        }
+
+        return ref value;
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal ref LuaValue FindValue(string key, out int index)
+    ref LuaValue Probe(string key, uint hash, out int index)
     {
         index = -1;
 
@@ -224,7 +254,6 @@ struct LuaStringDictionary
         Debug.Assert(_entries != null, "expected entries to be != null");
 
         var mask = (uint)(_length - 1);
-        var hash = ComputeHash(key);
         var signature = hash & ~mask;
         var entries = _entries;
 
@@ -355,11 +384,6 @@ struct LuaStringDictionary
 
     void InsertCore(string key, LuaValue value)
     {
-        if (MetamethodCache.IsMetamethodKey(key))
-        {
-            MetamethodCache.Invalidate();
-        }
-
         if (_buckets is null)
         {
             Initialize(0);

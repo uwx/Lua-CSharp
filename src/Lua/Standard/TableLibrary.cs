@@ -40,7 +40,7 @@ public sealed class TableLibrary
         return (long)value;
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     static async ValueTask<int> GetLengthAsync(
         LuaState state,
         LuaTable table,
@@ -48,7 +48,7 @@ public sealed class TableLibrary
     )
     {
         LuaValue value = table;
-        if (!value.TryGetMetamethod(state.GlobalState, Metamethods.Len, out _))
+        if (!value.TryGetMetamethod(state.GlobalState, MetamethodKeys.Len, out _))
         {
             return table.ArrayLength;
         }
@@ -82,7 +82,7 @@ public sealed class TableLibrary
         return (int)length;
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public static async ValueTask<int> Concat(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
@@ -149,7 +149,7 @@ public sealed class TableLibrary
         return context.Return(builder.AsSpan().ToString());
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public static async ValueTask<int> Insert(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
@@ -212,7 +212,7 @@ public sealed class TableLibrary
         return new(context.Return(table));
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public static async ValueTask<int> Remove(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
@@ -251,7 +251,7 @@ public sealed class TableLibrary
         return context.Return(value);
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public static async ValueTask<int> Sort(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
@@ -284,7 +284,7 @@ public sealed class TableLibrary
         return context.Return();
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder))]
     static async ValueTask AuxSortAsync(
         LuaState state,
         LuaTable table,
@@ -385,7 +385,7 @@ public sealed class TableLibrary
         }
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     static async ValueTask<int> PartitionAsync(
         LuaState state,
         LuaTable table,
@@ -473,7 +473,7 @@ public sealed class TableLibrary
         return AwaitCompareAsync(state, top, runTask);
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     static async ValueTask<bool> AwaitCompareAsync(LuaState state, int top, ValueTask<int> runTask)
     {
         try
@@ -493,7 +493,7 @@ public sealed class TableLibrary
         table.SwapIntegerValues(i + 1, j + 1);
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public static async ValueTask<int> Unpack(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken

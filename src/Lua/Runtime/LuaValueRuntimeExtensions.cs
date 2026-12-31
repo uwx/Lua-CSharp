@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Lua.Internal;
 
 namespace Lua.Runtime;
 
@@ -8,13 +9,13 @@ static class LuaRuntimeExtensions
     public static bool TryGetMetamethod(
         this LuaValue value,
         LuaGlobalState globalState,
-        string methodName,
+        in StringKey methodName,
         out LuaValue result
     )
     {
         result = default;
         return globalState.TryGetMetatable(value, out var metatable)
-            && globalState.TryGetCachedMetamethod(metatable, methodName, out result);
+            && metatable.TryGetValue(methodName, out result);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

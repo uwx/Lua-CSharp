@@ -56,17 +56,16 @@ public struct FastStackCore<T>
         return true;
     }
 
+    /// <summary>Removes the top item without reading it.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool TryPop()
+    internal void Drop()
     {
         if (tail == 0)
         {
-            return false;
+            ThrowForEmptyStack();
         }
 
         array[--tail] = default;
-
-        return true;
     }
 
     public T Pop()

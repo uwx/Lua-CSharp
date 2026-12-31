@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace Lua.Internal;
 
-/// <summary>Which concrete <see cref="ILuaTableStorage"/> a <see cref="LuaTable"/> currently holds.</summary>
+/// <summary>Which concrete <see cref="LuaTableStorage"/> a <see cref="LuaTable"/> currently holds.</summary>
 enum LuaTableStorageKind
 {
     Empty,
@@ -33,20 +33,27 @@ enum LuaTableStorageKind
 /// walk can be written without hardcoding one of those layouts.
 /// </para>
 /// </summary>
-interface ILuaTableStorage
+abstract class LuaTableStorage
 {
-    LuaTableStorageKind Kind { get; }
+    public abstract LuaTableStorageKind Kind { get; }
 
     /// <summary>Current array-part capacity, used by <see cref="LuaTable"/> for the array-vs-dictionary
     /// growth heuristic (today's <c>MaxDistance</c>/<c>MaxArraySize</c> math). Always 16 for
     /// <see cref="LuaSmallArrayTableStorage"/>; 0 for kinds with no array part at all.</summary>
-    int RawArrayLength { get; }
+    public abstract int RawArrayLength { get; }
 
-    bool TryGetValue(in LuaValue key, out LuaValue value);
+    public abstract bool TryGetValue(in LuaValue key, out LuaValue value);
 
-    ref LuaValue FindValue(in LuaValue key);
+    public abstract ref LuaValue FindValue(in LuaValue key);
 
-    void SetValue(in LuaValue key, in LuaValue value);
+    /// <summary>
+    /// <see cref="FindValue"/> for a string whose <paramref name="hash"/> is already known.
+    /// <paramref name="slot"/> is a guess at the entry that holds it (see <see cref="StringKey.Slot"/>),
+    /// updated when the key is found somewhere else.
+    /// </summary>
+    public abstract ref LuaValue FindString(string key, uint hash, ref int slot);
+
+    public abstract void SetValue(in LuaValue key, in LuaValue value);
 
     /// <summary>
     /// Writes 1-origin array slot <paramref name="index"/>, growing the array part to hold it if
@@ -58,22 +65,22 @@ interface ILuaTableStorage
     /// <para>
     /// The growth is part of this call on purpose. The caller has already promoted the storage to a
     /// kind with an array part, so the only thing left to do is make room, and a separate
-    /// <see cref="EnsureArrayCapacityInPlace"/> call would be a second interface dispatch on the
+    /// <see cref="EnsureArrayCapacityInPlace"/> call would be a second virtual dispatch on the
     /// hottest write path in the interpreter. On <see cref="LuaValueTableStorage"/> the growth is also
     /// where integer keys migrate out of the dictionary, so it has to happen here rather than in a
     /// caller that cannot see the dictionary.
     /// </para>
     /// </summary>
-    void SetArrayValue(int index, in LuaValue value);
+    public abstract void SetArrayValue(int index, in LuaValue value);
 
     /// <summary>Always safe: an empty span for a kind with no array part.</summary>
-    Span<LuaValue> ArraySpan { get; }
+    public abstract Span<LuaValue> ArraySpan { get; }
 
     /// <summary>Only safe for the three heap-array-owning kinds. <see cref="LuaSmallArrayTableStorage"/>
     /// cannot support a real <see cref="Memory{T}"/> over its inline buffer, so
     /// <see cref="LuaTable.GetArrayMemory"/> promotes it to <see cref="LuaArrayTableStorage"/> before
     /// calling this.</summary>
-    Memory<LuaValue> ArrayMemory { get; }
+    public abstract Memory<LuaValue> ArrayMemory { get; }
 
     /// <summary>Grows the array part in place to at least <paramref name="newCapacity"/> slots. A no-op
     /// on <see cref="LuaSmallArrayTableStorage"/> when <paramref name="newCapacity"/> &lt;= 16 (it never
@@ -82,15 +89,15 @@ interface ILuaTableStorage
     /// For callers that need the room <em>without</em> writing then -- <c>SetList</c>, the compiler's
     /// template construction, <c>Dump</c>. A write goes through <see cref="SetArrayValue"/>, which
     /// grows for itself.</para></summary>
-    void EnsureArrayCapacityInPlace(int newCapacity);
+    public abstract void EnsureArrayCapacityInPlace(int newCapacity);
 
     /// <summary>True when <paramref name="key"/> names a position this kind has, live or not: any slot
     /// of the array part, or a hash entry even if its value is nil by now. This is what separates "the
     /// walk is over" from "not a key of this table" once <see cref="TryGetNext"/> reports false.</summary>
-    bool HoldsKey(in LuaValue key);
+    public abstract bool HoldsKey(in LuaValue key);
 
     /// <summary>Live (non-nil) entry count across whichever hash part(s) this kind has.</summary>
-    int HashMapLiveCount { get; }
+    public abstract int HashMapLiveCount { get; }
 
     /// <summary>
     /// Lua <c>next(t, key)</c>, complete: the first live entry after <paramref name="key"/> in this
@@ -106,30 +113,30 @@ interface ILuaTableStorage
     /// reports false.
     /// </para>
     /// </summary>
-    bool TryGetNext(in LuaValue key, out KeyValuePair<LuaValue, LuaValue> pair, out int slot);
+    public abstract bool TryGetNext(in LuaValue key, out KeyValuePair<LuaValue, LuaValue> pair, out int slot);
 
     /// <summary>True while <paramref name="slot"/> still holds <paramref name="key"/> -- the guard for
     /// a cursor cached by <see cref="TryGetNextFromSlot"/>. False for a kind with no hash part.</summary>
-    bool SlotHasKey(int slot, LuaValue key);
+    public abstract bool SlotHasKey(int slot, LuaValue key);
 
     /// <summary>
     /// Resumes a hash-part traversal at <paramref name="slot"/>, which must be a slot
     /// <see cref="SlotHasKey"/> has just confirmed holds the control key: the first live entry
     /// <em>after</em> it. <paramref name="nextSlot"/> is -1 when there is none.
     /// </summary>
-    bool TryGetNextFromSlot(int slot, out KeyValuePair<LuaValue, LuaValue> pair, out int nextSlot);
+    public abstract bool TryGetNextFromSlot(int slot, out KeyValuePair<LuaValue, LuaValue> pair, out int nextSlot);
 
-    void Clear();
+    public abstract void Clear();
 
-    ILuaTableStorage Clone();
+    public abstract LuaTableStorage Clone();
 
     /// <summary>The whole hash part (dead entries included) in insertion order, for template
     /// serialization. See the pre-split <c>LuaTable.CopyHashEntriesTo</c> for why dead entries matter.</summary>
-    void CopyHashEntriesTo(List<KeyValuePair<LuaValue, LuaValue>> destination);
+    public abstract void CopyHashEntriesTo(List<KeyValuePair<LuaValue, LuaValue>> destination);
 
     /// <summary>Version counter for <see cref="LuaTable.LuaTableEnumerator"/>'s modification check
     /// (0, and never changing, for a kind with no hash part).</summary>
-    int Version { get; }
+    public abstract int Version { get; }
 
     /// <summary>
     /// Enumeration primitive for both phases, under one cursor: 0-based array slots in
@@ -138,5 +145,5 @@ interface ILuaTableStorage
     /// entries itself, and reports false -- leaving <paramref name="current"/> default -- once the whole
     /// table is walked. Callable again after it has reported false.
     /// </summary>
-    bool MoveNext(int expectedVersion, ref int index, out KeyValuePair<LuaValue, LuaValue> current);
+    public abstract bool MoveNext(int expectedVersion, ref int index, out KeyValuePair<LuaValue, LuaValue> current);
 }

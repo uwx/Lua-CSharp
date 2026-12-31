@@ -1,6 +1,7 @@
 using System.Buffers;
 using Lua.CodeAnalysis;
 using Lua.CodeAnalysis.Compilation;
+using Lua.Internal;
 
 namespace Lua.Runtime;
 
@@ -29,6 +30,9 @@ public sealed class Prototype(
     public LuaStringMode StringMode { get; init; }
 
     public ReadOnlySpan<LuaValue> Constants => constants;
+
+    /// <summary><see cref="Constants"/> as table keys, index for index.</summary>
+    internal readonly StringKey[] ConstantKeys = StringKey.FromConstants(constants);
 
     public ReadOnlySpan<Instruction> Code => code;
 

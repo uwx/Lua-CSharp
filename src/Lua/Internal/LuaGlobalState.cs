@@ -49,24 +49,8 @@ sealed class LuaGlobalState
     LuaTable? fixed64EulerMetatable;
 #endif
 
-    // Inline cache for metamethod resolution, keyed by (metatable identity, name).
-    // Entries are invalidated via MetamethodCache.Epoch (bumped on setmetatable or any
-    // "__"-prefixed table write). Metatables are stable in practice, so the hit rate is
-    // very high (e.g. an enum's __eq is resolved once per metatable, not per comparison).
-    const int MetamethodCacheSize = 128;
-
-    // Weak, so a cached lookup does not keep a discarded metatable (and whatever its functions
-    // capture) alive. The array is reallocated at most once per collection.
-    readonly WeakReference<MetamethodCacheEntry[]> metamethodCache = new(null!);
-
-    struct MetamethodCacheEntry
-    {
-        public LuaTable? Metatable;
-        public string? Name;
-        public LuaValue Value;
-        public int Epoch;
-        public bool Found;
-    }
+    /// <summary>See <see cref="Standard.Internal.MatchState.Rent"/>.</summary>
+    internal Standard.Internal.MatchState? IdleMatchState;
 
     // Luau helper functions referenced by OpCode.LoadBuiltin (see LuaBuiltins).
     LuaValue[]? builtins;
@@ -129,49 +113,9 @@ sealed class LuaGlobalState
         return result != null;
     }
 
-    /// <summary>
-    /// Resolves a metamethod for <paramref name="metatable"/>, caching the result so
-    /// repeated lookups of the same (metatable, name) pair avoid a dictionary probe.
-    /// The cache is direct-mapped and identity-verified; a collision is just a miss.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool TryGetCachedMetamethod(
-        LuaTable metatable,
-        string methodName,
-        out LuaValue result
-    )
-    {
-        if (!metamethodCache.TryGetTarget(out var cache))
-        {
-            cache = new MetamethodCacheEntry[MetamethodCacheSize];
-            metamethodCache.SetTarget(cache);
-        }
-
-        var key = unchecked(RuntimeHelpers.GetHashCode(metatable) ^ methodName.GetHashCode());
-        ref var entry = ref cache[key & (cache.Length - 1)];
-        if (
-            entry.Metatable == metatable
-            && entry.Name == methodName
-            && entry.Epoch == MetamethodCache.Epoch
-        )
-        {
-            result = entry.Value;
-            return entry.Found;
-        }
-
-        var found = metatable.TryGetValue(methodName, out result);
-        entry.Metatable = metatable;
-        entry.Name = methodName;
-        entry.Value = result;
-        entry.Found = found;
-        entry.Epoch = MetamethodCache.Epoch;
-        return found;
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void SetMetatable(LuaValue value, LuaTable metatable)
     {
-        MetamethodCache.Invalidate();
         switch (value.Type)
         {
             case LuaValueType.Nil:

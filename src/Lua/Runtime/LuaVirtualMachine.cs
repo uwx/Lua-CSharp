@@ -341,7 +341,7 @@ public static partial class LuaVirtualMachine
         /// the same class of bug, silently and rarely.
         /// </para>
         /// </remarks>
-        //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+        [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
         public async ValueTask<int> ExecuteClosureAsyncImpl()
         {
             var returnFrameBase = CurrentReturnFrameBase;
@@ -1059,6 +1059,7 @@ public static partial class LuaVirtualMachine
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool OpForPrep(VirtualMachineExecutionContext context, LuaStack stack, int iA, int frameBase,
         Instruction instruction)
     {
@@ -1114,6 +1115,7 @@ public static partial class LuaVirtualMachine
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void OpForLoop(VirtualMachineExecutionContext context, LuaStack stack, int iA, int frameBase,
         Instruction instruction)
     {
@@ -1247,7 +1249,7 @@ public static partial class LuaVirtualMachine
         static abstract bool BOpS(string left, string right);
     }
 
-    class BinaryCmpLt : IBinaryCmp
+    readonly struct BinaryCmpLt : IBinaryCmp
     {
         public static bool BOpI(long left, long right) => left < right;
         public static bool BOpN(double left, double right) => left < right;
@@ -1258,7 +1260,7 @@ public static partial class LuaVirtualMachine
         public static bool BOpS(string left, string right) => StringComparer.Ordinal.Compare(left, right) < 0;
     }
 
-    class BinaryCmpLe : IBinaryCmp
+    readonly struct BinaryCmpLe : IBinaryCmp
     {
         public static bool BOpI(long left, long right) => left <= right;
         public static bool BOpN(double left, double right) => left <= right;
@@ -1271,7 +1273,7 @@ public static partial class LuaVirtualMachine
 
     private static bool OpBinaryCmp<TCmp>(VirtualMachineExecutionContext context, LuaStack stack, int frameBase,
         ref LuaValue constHead, Instruction instruction, OpCode opCode, int iA, out bool doRestart)
-        where TCmp : IBinaryCmp
+        where TCmp : struct, IBinaryCmp
     {
         Markers.Lt();
         Markers.Le();
@@ -1484,40 +1486,30 @@ public static partial class LuaVirtualMachine
         Markers.Self();
 
         ref var stackHead = ref stack.FastGet(frameBase);
-        ref readonly var vc = ref RKC(ref stackHead, ref constHead, instruction);
-        LuaValue table = Unsafe.Add(ref stackHead, instruction.B);
+        var table = Unsafe.Add(ref stackHead, instruction.B);
 
         // SELF must save its receiver before __index can call, yield or reuse
         // stack slots. This also keeps self intact if lookup changes register B.
         Unsafe.Add(ref stackHead, iA + 1) = table;
         stack.NotifyTop(iA + frameBase + 2);
 
-        doRestart = false;
-        if (
-            (
-                table.TryReadTable(out var luaTable)
-                && luaTable.TryGetValue(vc, out var resultValue)
-            )
-            || GetTableValueSlowPath(
-                table,
-                vc,
-                context,
-                out resultValue,
-                out doRestart
-            )
-        )
+        if (table.TryReadTable(out var luaTable))
         {
-            if (doRestart)
+            ref readonly var found = ref FindField(
+                context,
+                luaTable,
+                ref stackHead,
+                ref constHead,
+                instruction.C
+            );
+            if (!Unsafe.IsNullRef(in found) && found.Type is not LuaValueType.Nil)
             {
+                Unsafe.Add(ref stackHead, iA) = found;
                 return true;
             }
-
-            // A synchronous C# metamethod may have grown the stack buffer.
-            stack.FastGet(iA + frameBase) = resultValue;
-            return true;
         }
 
-        return false;
+        return GetTableMissing(context, table, instruction, out doRestart);
     }
 
     private static bool OpGetTable(VirtualMachineExecutionContext context, LuaStack stack, int frameBase,
@@ -1527,32 +1519,125 @@ public static partial class LuaVirtualMachine
         Markers.GetTable();
 
         ref var stackHead = ref stack.FastGet(frameBase);
-        ref readonly var vc = ref RKC(ref stackHead, ref constHead, instruction);
         ref readonly var vb = ref instruction.OpCode == OpCode.GetTable
             ? ref Unsafe.Add(ref stackHead, instruction.B)
             : ref context.LuaClosure.GetUpValueRef(instruction.B);
         doRestart = false;
-        if (
-            (
-                vb.TryReadTable(out var luaTable)
-                && luaTable.TryGetValue(vc, out var resultValue)
-            )
-            || GetTableValueSlowPath(
-                vb,
-                vc,
-                context,
-                out resultValue,
-                out doRestart
-            )
-        )
+        if (vb.TryReadTable(out var luaTable))
         {
-            if (doRestart)
+            ref readonly var found = ref FindField(
+                context,
+                luaTable,
+                ref stackHead,
+                ref constHead,
+                instruction.C
+            );
+            if (!Unsafe.IsNullRef(in found) && found.Type is not LuaValueType.Nil)
+            {
+                stack.GetWithNotifyTop(instruction.A + frameBase) = found;
+                return true;
+            }
+        }
+
+        return GetTableMissing(context, vb, instruction, out doRestart);
+    }
+
+    /// <summary>
+    /// Raw lookup of <c>RK(C)</c>. Constant string keys go through their prototype's
+    /// <see cref="StringKey"/>, which saves hashing them.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static ref readonly LuaValue FindField(
+        VirtualMachineExecutionContext context,
+        LuaTable table,
+        ref LuaValue stackHead,
+        ref LuaValue constHead,
+        int c
+    )
+    {
+        if (c < 256)
+        {
+            return ref table.FindValue(Unsafe.Add(ref stackHead, c));
+        }
+
+        ref var key = ref context.Prototype.ConstantKeys[c - 256];
+        return ref key.Value is { } name
+            ? ref table.FindString(name, key.Hash, ref key.Slot)
+            : ref table.FindValue(Unsafe.Add(ref constHead, c - 256));
+    }
+
+    /// <summary>GETTABLE, GETTABUP and SELF once the raw lookup found nothing.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static bool GetTableMissing(
+        VirtualMachineExecutionContext context,
+        LuaValue table,
+        Instruction instruction,
+        out bool doRestart
+    )
+    {
+        var stack = context.Stack;
+        var c = instruction.C;
+        LuaValue result;
+        if (c >= 256)
+        {
+            ref var key = ref context.Prototype.ConstantKeys[c - 256];
+            if (key.Value != null && TryGetInherited(table, ref key, out result))
+            {
+                doRestart = false;
+                stack.GetWithNotifyTop(instruction.A + context.FrameBase) = result;
+                return true;
+            }
+        }
+
+        var keyValue =
+            c >= 256 ? context.Prototype.Constants[c - 256] : stack.FastGet(context.FrameBase + c);
+        if (!GetTableValueSlowPath(table, keyValue, context, out result, out doRestart))
+        {
+            return false;
+        }
+
+        if (!doRestart)
+        {
+            // A synchronous C# metamethod may have grown the stack buffer.
+            stack.GetWithNotifyTop(instruction.A + context.FrameBase) = result;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Follows a chain of <c>__index</c> tables from <paramref name="value"/>, which does not have
+    /// the key itself. False when the chain leaves plain tables, which is for the slow path.
+    /// </summary>
+    static bool TryGetInherited(in LuaValue value, ref StringKey key, out LuaValue result)
+    {
+        result = default;
+        if (!value.TryReadTable(out var table))
+        {
+            return false;
+        }
+
+        for (var i = 0; i < 100; i++)
+        {
+            if (
+                table.Metatable is not { } metatable
+                || !metatable.TryGetValue(MetamethodKeys.Index, out var index)
+            )
             {
                 return true;
             }
 
-            stack.GetWithNotifyTop(instruction.A + frameBase) = resultValue;
-            return true;
+            if (!index.TryReadTable(out table))
+            {
+                return false;
+            }
+
+            ref var found = ref table.FindString(key.Value!, key.Hash, ref key.Slot);
+            if (!Unsafe.IsNullRef(ref found) && found.Type is not LuaValueType.Nil)
+            {
+                result = found;
+                return true;
+            }
         }
 
         return false;
@@ -1563,7 +1648,7 @@ public static partial class LuaVirtualMachine
     /// <c>math.floor</c> / <c>M.nested.x</c> shape (see <see cref="OpCode.GetImport"/>).
     ///
     /// Fast-path-only, per the compiler-rewrite plan's Milestone 3 decision. Both levels are done
-    /// as raw table reads -- the very same <c>TryReadTable</c>/<c>TryGetValue</c> pair
+    /// as raw table reads -- the very same <see cref="FindField"/>
     /// <see cref="OpGetTable"/> uses, so this cannot succeed anywhere the unfused pair would have
     /// taken its own fast path, nor fail where it would have. On any miss it *rewrites itself in
     /// place* back into that pair (level 1's destination, level 2's table, and level 2's
@@ -1592,18 +1677,32 @@ public static partial class LuaVirtualMachine
         var key2Index = Unsafe.Add(ref instructionsHead, ++context.Pc).Ax;
 
         ref var stackHead = ref stack.FastGet(frameBase);
-        ref readonly var vc = ref RKC(ref stackHead, ref constHead, instruction);
         ref readonly var vb = ref context.LuaClosure.GetUpValueRef(instruction.B);
 
-        if (
-            vb.TryReadTable(out var level1Table)
-            && level1Table.TryGetValue(vc, out var level1)
-            && level1.TryReadTable(out var level2Table)
-            && level2Table.TryGetValue(Unsafe.Add(ref constHead, key2Index), out var result)
-        )
+        if (vb.TryReadTable(out var level1Table))
         {
-            stack.GetWithNotifyTop(instruction.A + frameBase) = result;
-            return true;
+            ref readonly var level1 = ref FindField(
+                context,
+                level1Table,
+                ref stackHead,
+                ref constHead,
+                instruction.C
+            );
+            if (!Unsafe.IsNullRef(in level1) && level1.TryReadTable(out var level2Table))
+            {
+                ref readonly var result = ref FindField(
+                    context,
+                    level2Table,
+                    ref stackHead,
+                    ref constHead,
+                    Instruction.AsConstant(key2Index)
+                );
+                if (!Unsafe.IsNullRef(in result) && result.Type is not LuaValueType.Nil)
+                {
+                    stack.GetWithNotifyTop(instruction.A + frameBase) = result;
+                    return true;
+                }
+            }
         }
 
         // Deopt: back to the ordinary two-step lookup, in place. key2Index is guaranteed to fit an
@@ -1736,36 +1835,50 @@ public static partial class LuaVirtualMachine
 
         ref var stackHead = ref stack.FastGet(frameBase);
         ref readonly var vb = ref RKB(ref stackHead, ref constHead, instruction);
-        if (vb.TryReadNumber(out var numB))
+        ref readonly var table = ref opCode == OpCode.SetTabUp
+            ? ref context.LuaClosure.GetUpValueRef(iA)
+            : ref Unsafe.Add(ref stackHead, iA);
+
+        var b = instruction.B;
+        if (b >= 256 && context.Prototype.ConstantKeys[b - 256].Value != null)
         {
-            if (double.IsNaN(numB))
+            if (table.TryReadTable(out var luaTable))
+            {
+                ref var key = ref context.Prototype.ConstantKeys[b - 256];
+                ref var valueRef = ref luaTable.FindStringForWrite(key.Value!, key.Hash, ref key.Slot);
+                if (!Unsafe.IsNullRef(ref valueRef) && valueRef.Type is not LuaValueType.Nil)
+                {
+                    luaTable.SetExistingValue(
+                        vb,
+                        ref valueRef,
+                        RKC(ref stackHead, ref constHead, instruction)
+                    );
+                    LuaTableDiagnostics.RecordSetTableFast();
+                    return true;
+                }
+            }
+        }
+        else
+        {
+            if (vb.Type is LuaValueType.Number && double.IsNaN(vb.ReadAsDouble()))
             {
                 ThrowLuaRuntimeException(context, "table index is NaN");
                 return false;
             }
-        }
 
-        var table =
-            opCode == OpCode.SetTabUp
-                ? context.LuaClosure.GetUpValue(iA)
-                : Unsafe.Add(ref stackHead, iA);
-
-        if (table.TryReadTable(out var luaTable))
-        {
-            ref var valueRef = ref luaTable.FindValueForWrite(vb);
-            if (
-                !Unsafe.IsNullRef(ref valueRef)
-                && valueRef.Type != LuaValueType.Nil
-            )
+            if (table.TryReadTable(out var luaTable))
             {
-                luaTable.SetExistingValue(
-                    vb,
-                    ref valueRef,
-                    RKC(ref stackHead, ref constHead, instruction)
-                );
-                LuaTableDiagnostics.RecordSetTableFast();
-                doRestart = false;
-                return true;
+                ref var valueRef = ref luaTable.FindValueForWrite(vb);
+                if (!Unsafe.IsNullRef(ref valueRef) && valueRef.Type != LuaValueType.Nil)
+                {
+                    luaTable.SetExistingValue(
+                        vb,
+                        ref valueRef,
+                        RKC(ref stackHead, ref constHead, instruction)
+                    );
+                    LuaTableDiagnostics.RecordSetTableFast();
+                    return true;
+                }
             }
         }
 
@@ -1918,7 +2031,7 @@ public static partial class LuaVirtualMachine
 #endif
     }
 
-    class BinaryArithAdd : IBinaryArith
+    readonly struct BinaryArithAdd : IBinaryArith
     {
         public static long BArith(long left, long right) => left + right;
         public static double BArith(double left, double right) => left + right;
@@ -1932,7 +2045,7 @@ public static partial class LuaVirtualMachine
 #endif
     }
 
-    class BinaryArithSub : IBinaryArith
+    readonly struct BinaryArithSub : IBinaryArith
     {
         public static long BArith(long left, long right) => left - right;
         public static double BArith(double left, double right) => left - right;
@@ -1946,7 +2059,7 @@ public static partial class LuaVirtualMachine
 #endif
     }
 
-    class BinaryArithMul : IBinaryArith
+    readonly struct BinaryArithMul : IBinaryArith
     {
         public static long BArith(long left, long right) => left * right;
         public static double BArith(double left, double right) => left * right;
@@ -1960,7 +2073,7 @@ public static partial class LuaVirtualMachine
 #endif
     }
 
-    class BinaryArithDiv : IBinaryArith
+    readonly struct BinaryArithDiv : IBinaryArith
     {
         public static long BArith(long left, long right) => left / right;
         public static double BArith(double left, double right) => left / right;
@@ -1974,7 +2087,7 @@ public static partial class LuaVirtualMachine
 #endif
     }
 
-    class BinaryArithMod : IBinaryArith
+    readonly struct BinaryArithMod : IBinaryArith
     {
         public static long BArith(long left, long right)
         {
@@ -1998,7 +2111,7 @@ public static partial class LuaVirtualMachine
 #endif
     }
 
-    class BinaryArithPow : IBinaryArith
+    readonly struct BinaryArithPow : IBinaryArith
     {
         public static long BArith(long left, long right) => throw new InvalidOperationException("Power operation is not defined for Int64.");
         public static double BArith(double left, double right) => Math.Pow(left, right);
@@ -2012,7 +2125,7 @@ public static partial class LuaVirtualMachine
 #endif
     }
 
-    class BinaryArithIDiv : IBinaryArith
+    readonly struct BinaryArithIDiv : IBinaryArith
     {
         public static long BArith(long left, long right)
         {
@@ -2045,7 +2158,7 @@ public static partial class LuaVirtualMachine
         int iA,
         OpCode opCode,
         out bool doRestart)
-        where TArith : IBinaryArith
+        where TArith : struct, IBinaryArith
     {
         doRestart = false;
         
@@ -2070,31 +2183,58 @@ public static partial class LuaVirtualMachine
             return true;
         }
 
-        // Integer + Integer fast path (Lua 5.3 semantics: + - * % stay
-        // integer; / and ^ always produce float). Mod by zero falls through
-        // to the double path (NaN), matching existing behavior. For '//'
-        // (Luau) a zero divisor yields ±inf/NaN through the float path, and
+        // Integer + Integer (Lua 5.3 semantics: + - * % stay integer; / and ^ always produce
+        // float). Mod by zero falls through to the double path (NaN), matching existing
+        // behavior. For '//' (Luau) a zero divisor yields ±inf/NaN through the float path, and
         // long.MinValue // -1 would overflow, so both fall through too.
         if (vb.Type == LuaValueType.Integer && vc.Type == LuaValueType.Integer)
         {
             var a = vb.ReadAsInt64();
             var b = vc.ReadAsInt64();
-            var isIntegerPath =
-                opCode is OpCode.Add or OpCode.Sub or OpCode.Mul
-                || (
-                    (opCode is OpCode.Mod or OpCode.IDiv)
+            if (
+                typeof(TArith) == typeof(BinaryArithAdd)
+                || typeof(TArith) == typeof(BinaryArithSub)
+                || typeof(TArith) == typeof(BinaryArithMul)
+                || typeof(TArith) == typeof(BinaryArithMod) && b != 0
+                || typeof(TArith) == typeof(BinaryArithIDiv)
                     && b != 0
-                    && (opCode != OpCode.IDiv || !(a == long.MinValue && b == -1))
-                );
-
-            if (isIntegerPath)
+                    && !(a == long.MinValue && b == -1)
+            )
             {
-                var result = TArith.BArith(a, b);
-                Unsafe.Add(ref stackHead, iA) = result;
+                Unsafe.Add(ref stackHead, iA) = TArith.BArith(a, b);
                 stack.NotifyTop(iA + frameBase + 1);
                 return true;
             }
         }
+
+        if (vb.TryReadNumber(out var mixedB) && vc.TryReadNumber(out var mixedC))
+        {
+            Unsafe.Add(ref stackHead, iA) = TArith.BArith(mixedB, mixedC);
+            stack.NotifyTop(iA + frameBase + 1);
+            return true;
+        }
+
+        return OpBinaryArithSlow<TArith>(context, vb, vc, iA, opCode, out doRestart);
+    }
+
+    /// <summary>
+    /// Everything but two plain numbers: fixed-point types, numeric strings and metamethods.
+    /// Kept out of <see cref="MoveNext"/> so it does not cost the dispatch loop registers.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool OpBinaryArithSlow<TArith>(
+        VirtualMachineExecutionContext context,
+        in LuaValue vb,
+        in LuaValue vc,
+        int iA,
+        OpCode opCode,
+        out bool doRestart)
+        where TArith : struct, IBinaryArith
+    {
+        doRestart = false;
+        var stack = context.Stack;
+        var frameBase = context.FrameBase;
+        ref var stackHead = ref stack.FastGet(frameBase);
 
 #if NFM_WORLD
         // Fixed64 + Fixed64 fast path (same-type only, no cross-type coercion).
@@ -2323,7 +2463,7 @@ public static partial class LuaVirtualMachine
     internal static Action? ConcatSuspendedHookForTests;
 #endif
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     static async ValueTask<int> Concat(
         VirtualMachineExecutionContext context,
         int target,
@@ -2350,7 +2490,7 @@ public static partial class LuaVirtualMachine
         return 1;
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     internal static async ValueTask<LuaValue> Concat(
         LuaState state,
         int total,
@@ -2476,7 +2616,7 @@ public static partial class LuaVirtualMachine
         return total;
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder))]
     static async ValueTask ExecuteBinaryOperationMetaMethod(
         int target,
         LuaValue vb,
@@ -2553,7 +2693,7 @@ public static partial class LuaVirtualMachine
         if (!va.TryReadFunction(out var func))
         {
             if (
-                va.TryGetMetamethod(context.GlobalState, Metamethods.Call, out var metamethod)
+                va.TryGetMetamethod(context.GlobalState, MetamethodKeys.Call, out var metamethod)
                 && metamethod.TryReadFunction(out func)
             )
             {
@@ -2650,7 +2790,7 @@ public static partial class LuaVirtualMachine
         }
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     internal static async ValueTask<int> Call(
         LuaState state,
         int funcIndex,
@@ -2665,7 +2805,7 @@ public static partial class LuaVirtualMachine
         if (!va.TryReadFunction(out var func))
         {
             if (
-                va.TryGetMetamethod(state.GlobalState, Metamethods.Call, out va)
+                va.TryGetMetamethod(state.GlobalState, MetamethodKeys.Call, out va)
                 && va.TryReadFunction(out func)
             )
             {
@@ -2762,7 +2902,7 @@ public static partial class LuaVirtualMachine
         if (!va.TryReadFunction(out var func))
         {
             if (
-                va.TryGetMetamethod(state.GlobalState, Metamethods.Call, out var metamethod)
+                va.TryGetMetamethod(state.GlobalState, MetamethodKeys.Call, out var metamethod)
                 && metamethod.TryReadFunction(out func)
             )
             {
@@ -2873,7 +3013,7 @@ public static partial class LuaVirtualMachine
             if (
                 iteratorRaw.TryGetMetamethod(
                     context.GlobalState,
-                    Metamethods.Call,
+                    MetamethodKeys.Call,
                     out var metamethod
                 ) && metamethod.TryReadFunction(out iterator)
             )
@@ -3138,7 +3278,7 @@ public static partial class LuaVirtualMachine
                 skip = false;
 
                 var metatable = luaTable.Metatable;
-                if (metatable != null && metatable.TryGetValue(Metamethods.Index, out table))
+                if (metatable != null && metatable.TryGetValue(MetamethodKeys.Index, out table))
                 {
                     goto Function;
                 }
@@ -3150,7 +3290,7 @@ public static partial class LuaVirtualMachine
             if (
                 !table.TryGetMetamethod(
                     context.GlobalState,
-                    Metamethods.Index,
+                    MetamethodKeys.Index,
                     out var metatableValue
                 )
             )
@@ -3302,7 +3442,7 @@ public static partial class LuaVirtualMachine
                 skip = false;
 
                 var metatable = luaTable.Metatable;
-                if (metatable != null && metatable.TryGetValue(Metamethods.Index, out table))
+                if (metatable != null && metatable.TryGetValue(MetamethodKeys.Index, out table))
                 {
                     goto Function;
                 }
@@ -3313,7 +3453,7 @@ public static partial class LuaVirtualMachine
             if (
                 !table.TryGetMetamethod(
                     state.GlobalState,
-                    Metamethods.Index,
+                    MetamethodKeys.Index,
                     out var metatableValue
                 )
             )
@@ -3333,7 +3473,7 @@ public static partial class LuaVirtualMachine
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     static async ValueTask<LuaValue> CallGetTableFunc(
         LuaState state,
         LuaFunction indexTable,
@@ -3424,7 +3564,7 @@ public static partial class LuaVirtualMachine
                 }
 
                 var metatable = luaTable.Metatable;
-                if (metatable == null || !metatable.TryGetValue(Metamethods.NewIndex, out table))
+                if (metatable == null || !metatable.TryGetValue(MetamethodKeys.NewIndex, out table))
                 {
                     luaTable[key] = value;
                     return true;
@@ -3436,7 +3576,7 @@ public static partial class LuaVirtualMachine
             if (
                 !table.TryGetMetamethod(
                     context.GlobalState,
-                    Metamethods.NewIndex,
+                    MetamethodKeys.NewIndex,
                     out var metatableValue
                 )
             )
@@ -3576,7 +3716,7 @@ public static partial class LuaVirtualMachine
                 }
 
                 var metatable = luaTable.Metatable;
-                if (metatable == null || !metatable.TryGetValue(Metamethods.NewIndex, out table))
+                if (metatable == null || !metatable.TryGetValue(MetamethodKeys.NewIndex, out table))
                 {
                     luaTable[key] = value;
                     return default;
@@ -3588,7 +3728,7 @@ public static partial class LuaVirtualMachine
             if (
                 !table.TryGetMetamethod(
                     state.GlobalState,
-                    Metamethods.NewIndex,
+                    MetamethodKeys.NewIndex,
                     out var metatableValue
                 )
             )
@@ -3609,7 +3749,7 @@ public static partial class LuaVirtualMachine
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder))]
     static async ValueTask CallSetTableFunc(
         LuaState state,
         LuaFunction newIndexFunction,
@@ -3931,7 +4071,7 @@ public static partial class LuaVirtualMachine
         if (!metamethod.TryReadFunction(out var function))
         {
             if (
-                !metamethod.TryGetMetamethod(state.GlobalState, Metamethods.Call, out metamethod)
+                !metamethod.TryGetMetamethod(state.GlobalState, MetamethodKeys.Call, out metamethod)
                 || !metamethod.TryReadFunction(out function)
             )
                 LuaRuntimeException.AttemptInvalidOperation(
@@ -3961,7 +4101,7 @@ public static partial class LuaVirtualMachine
         return InvokeOperationMetamethod(state, function, top, cancellationToken, isHostCall);
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     static async ValueTask<LuaValue> InvokeOperationMetamethod(
         LuaState state,
         LuaFunction function,
@@ -4027,11 +4167,11 @@ public static partial class LuaVirtualMachine
         LuaGlobalState state,
         LuaValue left,
         LuaValue right,
-        string name,
+        in StringKey name,
         out LuaValue metamethod
     )
     {
-        if (name == Metamethods.Eq)
+        if (name.Value == Metamethods.Eq)
         {
             metamethod = default;
             return left.Type == right.Type
@@ -4129,7 +4269,7 @@ public static partial class LuaVirtualMachine
         if (opCode == OpCode.Le && !reverseLe)
         {
             reverseLe = true;
-            name = Metamethods.Lt;
+            name = MetamethodKeys.Lt;
             (vb, vc) = (vc, vb);
             goto ReCheck;
         }
@@ -4160,7 +4300,7 @@ public static partial class LuaVirtualMachine
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     internal static async ValueTask<bool> ExecuteCompareOperationMetaMethod(
         LuaState state,
         LuaValue vb,
@@ -4191,7 +4331,7 @@ public static partial class LuaVirtualMachine
         if (opCode == OpCode.Le && !reverseLe)
         {
             reverseLe = true;
-            name = Metamethods.Lt;
+            name = MetamethodKeys.Lt;
             (vb, vc) = (vc, vb);
             goto ReCheck;
         }

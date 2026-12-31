@@ -23,12 +23,12 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     /// version of this class went through the public constructor for clones too, which double-counted
     /// them -- this fixes that as a side effect of the split).
     /// </summary>
-    LuaTable(ILuaTableStorage storage)
+    LuaTable(LuaTableStorage storage)
     {
         this.storage = storage;
     }
 
-    ILuaTableStorage storage;
+    LuaTableStorage storage;
     LuaTable? metatable;
 
     // Callers can retain a Span or Memory over the array part, so Freeze has to detach it.
@@ -36,7 +36,7 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
 
     /// <summary>Test-only introspection hook for the storage-split promotion graph (see
     /// <c>LuaTableStorageTests</c>). Never used by production code -- everything else dispatches
-    /// through <see cref="ILuaTableStorage"/> without inspecting <see cref="LuaTableStorageKind"/>
+    /// through <see cref="LuaTableStorage"/> without inspecting <see cref="LuaTableStorageKind"/>
     /// from the outside.</summary>
     internal LuaTableStorageKind DebugStorageKind => storage.Kind;
 
@@ -53,13 +53,13 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     const int MaxDistance = 1 << 12;
 
     /// <summary>
-    /// Picks the narrowest concrete <see cref="ILuaTableStorage"/> a fresh table's constructor hints
+    /// Picks the narrowest concrete <see cref="LuaTableStorage"/> a fresh table's constructor hints
     /// imply. See the storage-split plan's "Table constructors already know their exact shape"
     /// section: the compiler back-patches <c>NewTable</c>'s array/hash counts from a literal's exact
     /// field counts, so routing directly by count here (no compiler changes) gets template literals
     /// straight to their final shape with no promotion.
     /// </summary>
-    static ILuaTableStorage CreateInitialStorage(int arrayCapacity, int dictionaryCapacity)
+    static LuaTableStorage CreateInitialStorage(int arrayCapacity, int dictionaryCapacity)
     {
         if (arrayCapacity <= 0 && dictionaryCapacity <= 0)
         {
@@ -130,7 +130,7 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
                     )
                     {
                         storage = PromoteForArrayCapability(storage, index);
-                        // The write grows the array part itself, so this stays one interface
+                        // The write grows the array part itself, so this stays one virtual
                         // dispatch rather than two.
                         storage.SetArrayValue(index, value);
                         return;
@@ -155,7 +155,7 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     /// String/StringAndArray already have one; Value is left as-is (it is handled specially by the
     /// caller, since it has no fast string part at all).
     /// </summary>
-    static ILuaTableStorage PromoteForStringWrite(ILuaTableStorage storage)
+    static LuaTableStorage PromoteForStringWrite(LuaTableStorage storage)
     {
         return storage.Kind switch
         {
@@ -171,11 +171,11 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     /// <summary>
     /// Promotes <paramref name="storage"/> so it has an array part able to reach
     /// <paramref name="minCapacity"/>, without growing it there yet: the caller then grows it itself,
-    /// via <see cref="ILuaTableStorage.SetArrayValue"/> (the indexer's array branch) or
-    /// <see cref="ILuaTableStorage.EnsureArrayCapacityInPlace"/> (<see cref="EnsureArrayCapacity"/>).
+    /// via <see cref="LuaTableStorage.SetArrayValue"/> (the indexer's array branch) or
+    /// <see cref="LuaTableStorage.EnsureArrayCapacityInPlace"/> (<see cref="EnsureArrayCapacity"/>).
     /// Used by both.
     /// </summary>
-    static ILuaTableStorage PromoteForArrayCapability(ILuaTableStorage storage, int minCapacity)
+    static LuaTableStorage PromoteForArrayCapability(LuaTableStorage storage, int minCapacity)
     {
         return storage.Kind switch
         {
@@ -195,7 +195,7 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
 
     /// <summary>Promotes <paramref name="storage"/> to the terminal <see cref="LuaValueTableStorage"/>,
     /// migrating whatever it already held. A no-op if it is already that kind.</summary>
-    static ILuaTableStorage PromoteForGenericWrite(ILuaTableStorage storage)
+    static LuaTableStorage PromoteForGenericWrite(LuaTableStorage storage)
     {
         return storage.Kind switch
         {
@@ -301,6 +301,40 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
         return storage.TryGetValue(key, out value) && value.Type is not LuaValueType.Nil;
     }
 
+    /// <summary>The value stored for a constant or metamethod name, or a null reference.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref LuaValue FindString(string key, uint hash, ref int slot) =>
+        ref storage.FindString(key, hash, ref slot);
+
+    internal bool TryGetValue(in StringKey key, out LuaValue value)
+    {
+        var slot = -1;
+        ref var found = ref storage.FindString(key.Value!, key.Hash, ref slot);
+        if (Unsafe.IsNullRef(ref found) || found.Type is LuaValueType.Nil)
+        {
+            value = default;
+            return false;
+        }
+
+        value = found;
+        return true;
+    }
+
+    /// <summary>The value stored for <paramref name="key"/>, possibly nil, or a null reference.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref readonly LuaValue FindValue(in LuaValue key) => ref storage.FindValue(key);
+
+    /// <summary>
+    /// <see cref="FindString"/> on a table about to be written. Like <see cref="FindValueForWrite"/>,
+    /// the write itself goes through <see cref="SetExistingValue"/>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref LuaValue FindStringForWrite(string key, uint hash, ref int slot)
+    {
+        ThrowIfReadOnly();
+        return ref storage.FindString(key, hash, ref slot);
+    }
+
     // Callers use SetExistingValue so nil writes release the key.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref LuaValue FindValueForWrite(in LuaValue key)
@@ -327,11 +361,6 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
         {
             this[key] = value;
             return;
-        }
-
-        if (MetamethodCache.IsMetamethodKey(key))
-        {
-            MetamethodCache.Invalidate();
         }
 
         existing = value;
@@ -448,7 +477,7 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     /// <summary>
     /// Lua `next` semantics. Iteration order is the array part, then whatever hash part(s) the storage
     /// has. The whole walk -- array scan, string part and generic part alike -- belongs to the storage
-    /// (see <see cref="ILuaTableStorage.TryGetNext"/>): it is the only thing that knows how its own
+    /// (see <see cref="LuaTableStorage.TryGetNext"/>): it is the only thing that knows how its own
     /// array is kept, and this is an interface dispatch either way.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -569,9 +598,7 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     /// from the unfused NewTable + per-field writes that built the template.
     ///
     /// No metatable is copied (a template never has one) and no metamethod can fire: the copy is
-    /// fresh with no live entries, so <c>__index</c>/<c>__newindex</c> are unreachable and
-    /// <see cref="MetamethodCache"/> needs no invalidation -- even a template field literally named
-    /// <c>__index</c> is inert on a metatable-less table.
+    /// fresh, so even a template field literally named <c>__index</c> is inert.
     /// </summary>
     internal LuaTable CloneTemplate()
     {
@@ -650,7 +677,7 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
 
         /// <summary>One cursor covering both phases, owned by the storage: 0-based array slots first
         /// (so the key is <c>index + 1</c>), then hash entries, which the storage offsets past its array
-        /// length. See <see cref="ILuaTableStorage.MoveNext"/>.</summary>
+        /// length. See <see cref="LuaTableStorage.MoveNext"/>.</summary>
         int index = 0;
         readonly int version = table.storage.Version;
         KeyValuePair<LuaValue, LuaValue> current = default;

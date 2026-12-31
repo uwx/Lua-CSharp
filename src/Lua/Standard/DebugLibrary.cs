@@ -503,7 +503,7 @@ public sealed class DebugLibrary
         return new(context.Return());
     }
 
-    //[AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<int> SetHook(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
