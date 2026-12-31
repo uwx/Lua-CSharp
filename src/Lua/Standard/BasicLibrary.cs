@@ -41,7 +41,7 @@ public sealed class BasicLibrary
             new("ipairs", IPairs),
             new("loadfile", LoadFile),
             new("load", Load),
-            new("next", Next) { IsBuiltinNext = true },
+            new("next", Next) { BuiltinIterator = BuiltinIterator.Next },
             new("pairs", Pairs),
             new("pcall", PCall),
             new("print", Print),
@@ -74,9 +74,12 @@ public sealed class BasicLibrary
                     return new(context.Return(LuaValue.Nil));
                 }
             }
-        );
+        )
+        {
+            BuiltinIterator = BuiltinIterator.IPairs,
+        };
 
-        PairsIterator = new("iterator", Next) { IsBuiltinNext = true };
+        PairsIterator = new("iterator", Next) { BuiltinIterator = BuiltinIterator.Next };
         ToStringFunction = new("tostring", ToString);
     }
 
@@ -86,7 +89,7 @@ public sealed class BasicLibrary
 
     /// <summary>
     /// `next`-backed iterator shared by `pairs` and Luau generalized iteration. It is marked
-    /// <see cref="LuaFunction.IsBuiltinNext"/> so the VM keeps its in-place fast path.
+    /// <see cref="LuaFunction.BuiltinIterator"/> so the VM keeps its in-place fast path.
     /// </summary>
     internal LuaFunction NextFunction => PairsIterator;
 

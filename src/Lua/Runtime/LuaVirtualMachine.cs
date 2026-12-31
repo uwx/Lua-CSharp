@@ -1868,6 +1868,12 @@ public static partial class LuaVirtualMachine
 
             if (table.TryReadTable(out var luaTable))
             {
+                if (luaTable.TrySetArraySlot(vb, RKC(ref stackHead, ref constHead, instruction)))
+                {
+                    LuaTableDiagnostics.RecordSetTableFast();
+                    return true;
+                }
+
                 ref var valueRef = ref luaTable.FindValueForWrite(vb);
                 if (!Unsafe.IsNullRef(ref valueRef) && valueRef.Type != LuaValueType.Nil)
                 {
@@ -3030,8 +3036,8 @@ public static partial class LuaVirtualMachine
             }
         }
 
-        // Fast path: a loop over the builtin `next`, i.e. `for k, v in pairs(t)`.
-        // `next` is a C# function, so the generic path below pays a full Lua->C# call per
+        // Fast path: a loop over a builtin iterator, i.e. `for k, v in pairs(t)` or `ipairs(t)`.
+        // Those are C# functions, so the generic path below pays a full Lua->C# call per
         // KEY (frame push, argument marshalling through the generic `TryRead` dispatch
         // chain, delegate invoke, frame pop). Traversing the table in place removes that
         // call entirely; the observable result (the two values written at RA+3/RA+4 and the
@@ -3039,12 +3045,16 @@ public static partial class LuaVirtualMachine
         // needs the frame to exist, and for `__call`-dispatched iterators, where the
         // arguments differ.
         if (
-            iterator.IsBuiltinNext
+            iterator.BuiltinIterator is not BuiltinIterator.None
             && !isMetamethod
             && context.State.CurrentException is null
             && (context.State.CallOrReturnHookMask.Value == 0 || context.State.IsInHook)
-            && stack.Get(RA + 1).TryReadTable(out var nextTable)
-            && TForCallNext(context, nextTable, RA)
+            && stack.Get(RA + 1).TryReadTable(out var iteratedTable)
+            && (
+                iterator.BuiltinIterator is BuiltinIterator.Next
+                    ? TForCallNext(context, iteratedTable, RA)
+                    : TForCallIPairs(context, iteratedTable, RA)
+            )
         )
         {
             return true;
@@ -3160,18 +3170,64 @@ public static partial class LuaVirtualMachine
             hasPair = status == LuaNextStatus.Found;
         }
 
-        // Same write sequence as `Return(result0, result1)` followed by
-        // TForCallPostOperation: results over the return base, then the top at A + 3 + C so
-        // that extra loop variables read as nil.
-        var returnBase = RA + 3;
-        stack.SetTop(returnBase + 2);
-        stack.FastGet(returnBase) = hasPair ? pair.Key : LuaValue.Nil;
-        stack.FastGet(returnBase + 1) = hasPair ? pair.Value : LuaValue.Nil;
-        stack.SetTop(RA + context.Instruction.C + 3);
-
+        WriteIteratorResults(context, RA, pair.Key, pair.Value);
         context.NextIteratorTable = hasPair ? table : null;
         context.NextIteratorSlot = slot;
         return true;
+    }
+
+    /// <summary>One step of the iterator <c>ipairs</c> returns. False when the control variable is
+    /// not a number, which is for the iterator itself to report.</summary>
+    static bool TForCallIPairs(VirtualMachineExecutionContext context, LuaTable table, int RA)
+    {
+        ref var control = ref context.Stack.Get(RA + 2);
+        double index;
+        if (control.Type is LuaValueType.Number)
+        {
+            index = Math.Truncate(control.ReadAsDouble());
+        }
+        else if (control.Type is LuaValueType.Integer)
+        {
+            index = control.ReadAsInt64();
+        }
+        else
+        {
+            return false;
+        }
+
+        LuaValue key = index + 1;
+        ref readonly var value = ref table.FindValue(key);
+        if (Unsafe.IsNullRef(in value) || value.Type is LuaValueType.Nil)
+        {
+            WriteIteratorResults(context, RA, default, default);
+        }
+        else
+        {
+            WriteIteratorResults(context, RA, key, value);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Same write sequence as <c>Return(key, value)</c> followed by
+    /// <see cref="TForCallPostOperation"/>: results over the return base, then the top at A + 3 + C so
+    /// that extra loop variables read as nil.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static void WriteIteratorResults(
+        VirtualMachineExecutionContext context,
+        int RA,
+        in LuaValue key,
+        in LuaValue value
+    )
+    {
+        var stack = context.Stack;
+        var returnBase = RA + 3;
+        stack.SetTop(returnBase + 2);
+        stack.FastGet(returnBase) = key;
+        stack.FastGet(returnBase + 1) = value;
+        stack.SetTop(returnBase + context.Instruction.C);
     }
 
     // ReSharper disable once InconsistentNaming

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 namespace Lua.Internal;
 
@@ -33,8 +34,27 @@ enum LuaTableStorageKind
 /// walk can be written without hardcoding one of those layouts.
 /// </para>
 /// </summary>
-abstract class LuaTableStorage
+/// <param name="part">Handed over, not copied: nothing else may keep using it.</param>
+abstract class LuaTableStorage(LuaTableArrayPart part)
 {
+    /// <summary>
+    /// The heap array part; length 0 for a kind that has none, or keeps its array inline. It lives here
+    /// rather than in the kinds that use it so <see cref="LuaTable"/> can index it without a virtual call.
+    /// </summary>
+    protected LuaTableArrayPart part = part;
+
+    /// <inheritdoc cref="part"/>
+    internal LuaValue[] HeapArray
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => part.array;
+    }
+
+    /// <summary>Hands over this instance's array part by value (a reference-array move, no copy) for
+    /// a promotion that discards this instance. Only safe because the caller immediately replaces
+    /// whatever held this storage.</summary>
+    internal LuaTableArrayPart TakePart() => part;
+
     public abstract LuaTableStorageKind Kind { get; }
 
     /// <summary>Current array-part capacity, used by <see cref="LuaTable"/> for the array-vs-dictionary

@@ -7,17 +7,11 @@ namespace Lua.Internal;
 /// explicit capacity hint). See the storage-split plan for the full promotion graph.</summary>
 sealed class LuaArrayTableStorage : LuaTableStorage
 {
-    LuaTableArrayPart part;
-
     public LuaArrayTableStorage(int capacity)
-    {
-        part = new LuaTableArrayPart(capacity);
-    }
+        : base(new(capacity)) { }
 
     LuaArrayTableStorage(LuaTableArrayPart part)
-    {
-        this.part = part;
-    }
+        : base(part) { }
 
     public override LuaTableStorageKind Kind => LuaTableStorageKind.Array;
     public override int RawArrayLength => part.Length;
@@ -121,9 +115,4 @@ sealed class LuaArrayTableStorage : LuaTableStorage
     {
         return new(source.SpillToHeap(minCapacity));
     }
-
-    /// <summary>Hands over this instance's array part by value (a reference-array move, no copy) for
-    /// a promotion that discards this instance. Only safe because the caller immediately replaces
-    /// whatever held this storage.</summary>
-    internal LuaTableArrayPart TakePart() => part;
 }

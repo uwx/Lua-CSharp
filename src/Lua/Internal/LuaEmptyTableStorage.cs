@@ -12,7 +12,8 @@ sealed class LuaEmptyTableStorage : LuaTableStorage
 {
     public static readonly LuaEmptyTableStorage Instance = new();
 
-    LuaEmptyTableStorage() { }
+    LuaEmptyTableStorage()
+        : base(new(0)) { }
 
     public override LuaTableStorageKind Kind => LuaTableStorageKind.Empty;
     public override int RawArrayLength => 0;

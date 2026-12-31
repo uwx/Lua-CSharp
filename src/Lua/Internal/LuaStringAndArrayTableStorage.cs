@@ -7,18 +7,17 @@ namespace Lua.Internal;
 /// positional children (array part) with named props (string part) in the same table literal.</summary>
 sealed class LuaStringAndArrayTableStorage : LuaTableStorage
 {
-    LuaTableArrayPart part;
     internal LuaStringDictionary strings;
 
     public LuaStringAndArrayTableStorage(int arrayCapacity, int dictionaryCapacity)
+        : base(new(arrayCapacity))
     {
-        part = new LuaTableArrayPart(arrayCapacity);
         strings = new LuaStringDictionary(dictionaryCapacity);
     }
 
     LuaStringAndArrayTableStorage(LuaTableArrayPart part, LuaStringDictionary strings)
+        : base(part)
     {
-        this.part = part;
         this.strings = strings;
     }
 
@@ -199,8 +198,4 @@ sealed class LuaStringAndArrayTableStorage : LuaTableStorage
     /// it further if needed).</summary>
     internal static LuaStringAndArrayTableStorage FromString(LuaStringTableStorage source, int arrayCapacity) =>
         new(new LuaTableArrayPart(arrayCapacity), source.TakeStrings());
-
-    /// <summary>Hands over this instance's array part by value for a promotion to
-    /// <see cref="LuaValueTableStorage"/> that discards this instance.</summary>
-    internal LuaTableArrayPart TakePart() => part;
 }

@@ -12,18 +12,17 @@ namespace Lua.Internal;
 /// </summary>
 sealed class LuaValueTableStorage : LuaTableStorage
 {
-    LuaTableArrayPart part;
     LuaValueDictionary dictionary;
 
     public LuaValueTableStorage(int arrayCapacity, int dictionaryCapacity)
+        : base(new(arrayCapacity))
     {
-        part = new LuaTableArrayPart(arrayCapacity);
         dictionary = new LuaValueDictionary(dictionaryCapacity);
     }
 
     LuaValueTableStorage(LuaTableArrayPart part, LuaValueDictionary dictionary)
+        : base(part)
     {
-        this.part = part;
         this.dictionary = dictionary;
     }
 

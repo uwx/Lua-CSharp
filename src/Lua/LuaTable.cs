@@ -322,7 +322,60 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
 
     /// <summary>The value stored for <paramref name="key"/>, possibly nil, or a null reference.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal ref readonly LuaValue FindValue(in LuaValue key) => ref storage.FindValue(key);
+    internal ref readonly LuaValue FindValue(in LuaValue key)
+    {
+        ref var slot = ref FindArraySlot(key, out _);
+        if (!Unsafe.IsNullRef(ref slot))
+        {
+            return ref slot;
+        }
+
+        return ref storage.FindValue(key);
+    }
+
+    /// <summary>
+    /// The array part's slot for <paramref name="key"/>, possibly holding nil, or a null reference when
+    /// it has none. <paramref name="isLast"/> is true for the slot at the end of a heap array.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    ref LuaValue FindArraySlot(in LuaValue key, out bool isLast)
+    {
+        var storage = this.storage;
+        var array = storage.HeapArray;
+        if (LuaTableArrayPart.TryGetIndex(key, array.Length, out var index))
+        {
+            isLast = index == array.Length;
+            return ref MemoryMarshalEx.UnsafeElementAt(array, index - 1);
+        }
+
+        isLast = false;
+        return ref storage is LuaSmallArrayTableStorage small
+            ? ref small.FindValue(key)
+            : ref Unsafe.NullRef<LuaValue>();
+    }
+
+    /// <summary>
+    /// Assigns to a slot the array part already has, unless that could call <c>__newindex</c>. False
+    /// means nothing was written and the assignment has to go the ordinary way.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TrySetArraySlot(in LuaValue key, in LuaValue value)
+    {
+        ref var slot = ref FindArraySlot(key, out var isLast);
+
+        // Filling the last slot has to absorb successors from the hash part, see EnsureArrayCapacity.
+        if (
+            Unsafe.IsNullRef(ref slot)
+            || slot.Type is LuaValueType.Nil && (metatable != null || isLast)
+        )
+        {
+            return false;
+        }
+
+        ThrowIfReadOnly();
+        slot = value;
+        return true;
+    }
 
     /// <summary>
     /// <see cref="FindString"/> on a table about to be written. Like <see cref="FindValueForWrite"/>,

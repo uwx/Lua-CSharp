@@ -10,11 +10,13 @@ sealed class LuaStringTableStorage : LuaTableStorage
     internal LuaStringDictionary strings;
 
     public LuaStringTableStorage(int capacity)
+        : base(new(0))
     {
         strings = new LuaStringDictionary(capacity);
     }
 
     LuaStringTableStorage(LuaStringDictionary strings)
+        : base(new(0))
     {
         this.strings = strings;
     }

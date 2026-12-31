@@ -31,6 +31,9 @@ sealed class LuaSmallArrayTableStorage : LuaTableStorage
 
     InlineArray8<LuaValue> buffer;
 
+    public LuaSmallArrayTableStorage()
+        : base(new(0)) { }
+
     public override LuaTableStorageKind Kind => LuaTableStorageKind.SmallArray;
     public override int RawArrayLength => 8;
 
