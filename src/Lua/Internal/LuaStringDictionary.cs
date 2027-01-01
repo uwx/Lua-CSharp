@@ -64,6 +64,13 @@ struct LuaStringDictionary
     /// <summary>Cursor for <see cref="FindEmptyBucket"/>'s scan fallback.</summary>
     uint _last;
 
+    /// <summary>
+    /// One bit per (first character, length) pair of the keys, mixed into 64 bits. A clear bit means
+    /// no entry can have the key, so a lookup of a missing key answers without hashing or probing.
+    /// Removal leaves bits set; <see cref="ResizeCore"/> rebuilds them.
+    /// </summary>
+    ulong _keyMask;
+
     const uint Inactive = 0xFFFF_FFFF;
     const ulong EmptyBucket = 0xFFFF_FFFF_FFFF_FFFF;
     const ulong LowWordMask = 0x0000_0000_FFFF_FFFF;
@@ -136,6 +143,7 @@ struct LuaStringDictionary
             _length = _length,
             _maxCount = _maxCount,
             _last = _last,
+            _keyMask = _keyMask,
         };
     }
 
@@ -176,6 +184,7 @@ struct LuaStringDictionary
 
         _count = 0;
         _last = 0;
+        _keyMask = 0;
         _entries.AsSpan(0, count).Clear();
         _buckets.AsSpan().Fill(EmptyBucket);
     }
@@ -210,8 +219,44 @@ struct LuaStringDictionary
     /// reports its slot through <paramref name="index"/>; on a miss returns
     /// <see cref="Unsafe.NullRef{T}"/> and sets <paramref name="index"/> to -1.
     /// </summary>
-    internal ref LuaValue FindValue(string key, out int index) =>
-        ref Probe(key, ComputeHash(key), out index);
+    /// <summary>
+    /// Bit for the (first character, length) pair of <paramref name="key"/>. 31 is odd, so distinct
+    /// first characters give distinct bits for one length, and lengths shift them apart.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static ulong KeyMaskBit(string key) =>
+        1UL << (((key.Length != 0 ? key[0] : '\0') * 31 + key.Length) & 63);
+
+    internal ref LuaValue FindValue(string key, out int index)
+    {
+        // A table with few entries compares key references instead of hashing, and the key mask
+        // rejects most missing keys without either.
+        if (_count <= 4)
+        {
+            if ((_keyMask & KeyMaskBit(key)) == 0)
+            {
+                index = -1;
+                return ref Unsafe.NullRef<LuaValue>();
+            }
+
+            // Comparing a few references is cheaper than hashing the key.
+            var entries = _entries;
+            if (entries != null)
+            {
+                var span = entries.AsSpan(0, _count);
+                for (var i = 0; i < span.Length; i++)
+                {
+                    if (ReferenceEquals(span[i].key, key))
+                    {
+                        index = i;
+                        return ref span[i].value;
+                    }
+                }
+            }
+        }
+
+        return ref Probe(key, ComputeHash(key), out index);
+    }
 
     /// <summary>
     /// Finds a key whose hash is already known, trying the entry at <paramref name="slot"/> first and
@@ -446,6 +491,7 @@ struct LuaStringDictionary
             ref var entry = ref entries[slot];
             entry.key = key;
             entry.value = value;
+            _keyMask |= KeyMaskBit(key);
             buckets[main] = ((ulong)Inactive << 32) | signature | slot;
             _version++;
             return;
@@ -482,6 +528,7 @@ struct LuaStringDictionary
         ref var newEntry = ref entries[newSlot];
         newEntry.key = key;
         newEntry.value = value;
+        _keyMask |= KeyMaskBit(key);
         buckets[newBucket] = ((ulong)Inactive << 32) | signature | newSlot;
         _version++;
     }
@@ -537,6 +584,7 @@ struct LuaStringDictionary
         var newEntries = grow ? new Entry[newMaxCount] : oldEntries;
 
         var count = 0;
+        var firstCharMask = 0UL;
         for (var i = 0; i < _count; i++)
         {
             if (oldEntries[i].value.Type is LuaValueType.Nil)
@@ -545,9 +593,12 @@ struct LuaStringDictionary
             }
             else
             {
+                firstCharMask |= KeyMaskBit(oldEntries[i].key!);
                 newEntries[count++] = oldEntries[i];
             }
         }
+
+        _keyMask = firstCharMask;
 
         if (!grow)
         {
