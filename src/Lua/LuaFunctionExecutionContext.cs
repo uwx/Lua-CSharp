@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Lua.Internal;
 using Lua.Runtime;
 
 namespace Lua;
@@ -240,7 +241,10 @@ public readonly record struct LuaFunctionExecutionContext
     {
         var stack = State.Stack;
         stack.EnsureCapacity(ReturnFrameBase + results.Length);
-        results.CopyTo(stack.GetBuffer()[ReturnFrameBase..(ReturnFrameBase + results.Length)]);
+        MemoryMarshalEx.CopyValues(
+            results,
+            stack.GetBuffer()[ReturnFrameBase..(ReturnFrameBase + results.Length)]
+        );
         stack.SetTop(ReturnFrameBase + results.Length);
         return results.Length;
     }
@@ -252,7 +256,10 @@ public readonly record struct LuaFunctionExecutionContext
         stack.SetTop(ReturnFrameBase + results.Length + 1);
         var buffer = stack.GetBuffer();
         buffer[ReturnFrameBase] = result0;
-        results.CopyTo(buffer[(ReturnFrameBase + 1)..(ReturnFrameBase + results.Length + 1)]);
+        MemoryMarshalEx.CopyValues(
+            results,
+            buffer[(ReturnFrameBase + 1)..(ReturnFrameBase + results.Length + 1)]
+        );
         return results.Length + 1;
     }
 

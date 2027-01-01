@@ -468,7 +468,7 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
         var array = storage.ArraySpan;
         if (start > 0 && start <= array.Length && destination.Length <= array.Length - start + 1)
         {
-            array.Slice((int)start - 1, destination.Length).CopyTo(destination);
+            MemoryMarshalEx.CopyValues(array.Slice((int)start - 1, destination.Length), destination);
             return;
         }
 
@@ -509,7 +509,7 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
         }
 
         var array = storage.ArraySpan;
-        array[(index - 1)..length].CopyTo(array[index..]);
+        MemoryMarshalEx.MoveValues(array, index - 1, index, length - index + 1);
         array[index - 1] = value;
         return true;
     }
@@ -525,7 +525,7 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
 
         ThrowIfReadOnly();
         value = array[index - 1];
-        array[index..length].CopyTo(array[(index - 1)..]);
+        MemoryMarshalEx.MoveValues(array, index, index - 1, length - index);
         array[length - 1] = default;
         return true;
     }
@@ -539,7 +539,7 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
         }
 
         EnsureArrayCapacity(start + values.Length);
-        values.CopyTo(storage.ArraySpan[start..]);
+        MemoryMarshalEx.CopyValues(values, storage.ArraySpan[start..]);
     }
 
     /// <summary>

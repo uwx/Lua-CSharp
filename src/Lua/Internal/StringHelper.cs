@@ -28,16 +28,26 @@ static class StringHelper
         ValueStringBuilder builder = new(str.Length + 2);
         builder.Append('"');
 
+        var runStart = 0;
         for (var i = 0; i < str.Length; i++)
         {
             var c = str[i];
+            if (!(c is '"' or '\\' or '\n' || c < 32 || c == 127))
+            {
+                continue;
+            }
+
+            if (i > runStart)
+            {
+                builder.Append(str[runStart..i]);
+            }
 
             if (c is '"' or '\\' or '\n')
             {
                 builder.Append('\\');
                 builder.Append(c);
             }
-            else if (c < 32 || c == 127)
+            else
             {
                 // A following digit must not become part of this decimal escape.
                 var pad = i + 1 < str.Length && IsNumber(str[i + 1]);
@@ -48,10 +58,13 @@ static class StringHelper
                     builder.Append((char)('0' + c / 10 % 10));
                 builder.Append((char)('0' + c % 10));
             }
-            else
-            {
-                builder.Append(c);
-            }
+
+            runStart = i + 1;
+        }
+
+        if (runStart < str.Length)
+        {
+            builder.Append(str[runStart..]);
         }
 
         builder.Append('"');

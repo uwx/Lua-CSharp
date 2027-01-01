@@ -226,7 +226,7 @@ class CoroutineCore(LuaState state, LuaFunction function, bool isProtectedMode)
                     {
                         // Lua 5.2 reserves one spare slot for wrapped results too.
                         stack.EnsureCapacity(returnBase + results.Length + 1);
-                        results.CopyTo(stack.GetBuffer()[returnBase..]);
+                        MemoryMarshalEx.CopyValues(results, stack.GetBuffer()[returnBase..]);
                         stack.NotifyTop(returnBase + results.Length);
                     }
                     return results.Length + (includeStatus ? 1 : 0);

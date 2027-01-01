@@ -184,7 +184,10 @@ public static class LuaStateExtensions
         var closure = await state.LoadFileAsync(path, "bt", null, cancellationToken);
         var count = await state.RunAsync(closure, 0, cancellationToken);
         using var results = state.ReadStack(count);
-        results.AsSpan()[..Math.Min(buffer.Length, results.Length)].CopyTo(buffer.Span);
+        MemoryMarshalEx.CopyValues(
+            results.AsSpan()[..Math.Min(buffer.Length, results.Length)],
+            buffer.Span
+        );
         return results.Count;
     }
 
@@ -212,7 +215,10 @@ public static class LuaStateExtensions
     {
         var count = await state.RunAsync(closure, 0, cancellationToken);
         using var results = state.ReadStack(count);
-        results.AsSpan()[..Math.Min(buffer.Length, results.Length)].CopyTo(buffer.Span);
+        MemoryMarshalEx.CopyValues(
+            results.AsSpan()[..Math.Min(buffer.Length, results.Length)],
+            buffer.Span
+        );
         return results.Count;
     }
 

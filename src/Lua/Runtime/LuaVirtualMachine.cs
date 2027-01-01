@@ -123,7 +123,7 @@ public static partial class LuaVirtualMachine
                 var returnBase = frames[^1].ReturnBase;
                 if (src != returnBase)
                 {
-                    result.CopyTo(Stack.AsSpan()[returnBase..]);
+                    MemoryMarshalEx.CopyValues(result, Stack.GetBuffer()[returnBase..]);
                 }
 
                 Stack.PopUntil(returnBase + srcCount);
@@ -207,7 +207,7 @@ public static partial class LuaVirtualMachine
                     result = result.Slice(0, targetCount);
                 }
 
-                result.CopyTo(Stack.GetBuffer().Slice(target, targetCount));
+                MemoryMarshalEx.CopyValues(result, Stack.GetBuffer().Slice(target, targetCount));
             }
 
             Stack.PopUntil(target + Math.Min(targetCount, srcCount));
@@ -2589,25 +2589,42 @@ public static partial class LuaVirtualMachine
                 }
 
                 n = i;
-                stack.Get(top - n) = string.Create(
-                    tl,
-                    (stack, top - n),
-                    static (span, pair) =>
-                    {
-                        var (stack, index) = pair;
-                        foreach (var v in stack.AsSpan().Slice(index))
+                ref var first = ref stack.Get(top - n);
+                var firstText = first.ReadAsString();
+                first = n switch
+                {
+                    2 => string.Concat(firstText, rhs.ReadAsString()),
+                    3 => string.Concat(
+                        firstText,
+                        stack.Get(top - 2).ReadAsString(),
+                        rhs.ReadAsString()
+                    ),
+                    4 => string.Concat(
+                        firstText,
+                        stack.Get(top - 3).ReadAsString(),
+                        stack.Get(top - 2).ReadAsString(),
+                        rhs.ReadAsString()
+                    ),
+                    _ => string.Create(
+                        tl,
+                        (stack, top - n),
+                        static (span, pair) =>
                         {
-                            var s = v.ReadAsString();
-                            if (s.Length == 0)
+                            var (stack, index) = pair;
+                            foreach (var v in stack.AsSpan().Slice(index))
                             {
-                                continue;
-                            }
+                                var s = v.ReadAsString();
+                                if (s.Length == 0)
+                                {
+                                    continue;
+                                }
 
-                            s.AsSpan().CopyTo(span);
-                            span = span[s.Length..];
+                                s.AsSpan().CopyTo(span);
+                                span = span[s.Length..];
+                            }
                         }
-                    }
-                );
+                    ),
+                };
             }
 
             total -= n - 1;
@@ -4401,6 +4418,32 @@ public static partial class LuaVirtualMachine
         return default;
     }
 
+    /// <summary>
+    /// Moves <paramref name="argumentCount"/> arguments right by <paramref name="variableArgumentCount"/>
+    /// and the variable arguments they shifted past to the front of <paramref name="stackBuffer"/>.
+    /// </summary>
+    static void MoveVarArgs(Span<LuaValue> stackBuffer, int argumentCount, int variableArgumentCount)
+    {
+        if (argumentCount <= 8 && variableArgumentCount <= 8)
+        {
+            // Both moves overlap when either count is small, so copy right-to-left then left-to-right.
+            for (var i = argumentCount - 1; i >= 0; i--)
+            {
+                stackBuffer[i + variableArgumentCount] = stackBuffer[i];
+            }
+
+            for (var i = 0; i < variableArgumentCount; i++)
+            {
+                stackBuffer[i] = stackBuffer[argumentCount + i];
+            }
+        }
+        else
+        {
+            stackBuffer[..argumentCount].CopyTo(stackBuffer[variableArgumentCount..]);
+            stackBuffer.Slice(argumentCount, variableArgumentCount).CopyTo(stackBuffer);
+        }
+    }
+
     // If there are variable arguments, the base of the stack is moved by that number and the values of the variable arguments are placed in front of it.
     // see: https://wubingzheng.github.io/build-lua-in-rust/en/ch08-02.arguments.html
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -4417,8 +4460,8 @@ public static partial class LuaVirtualMachine
         stack.EnsureCapacity(newBase + argumentCount);
         stack.NotifyTop(newBase + argumentCount);
         var stackBuffer = stack.GetBuffer()[temp..];
-        stackBuffer[..argumentCount].CopyTo(stackBuffer[variableArgumentCount..]);
-        stackBuffer.Slice(argumentCount, variableArgumentCount).CopyTo(stackBuffer);
+        MoveVarArgs(stackBuffer, argumentCount, variableArgumentCount);
+
         stack.PopUntil(top);
     }
 
@@ -4439,8 +4482,8 @@ public static partial class LuaVirtualMachine
         stack.NotifyTop(newBase + argumentCount);
 
         var stackBuffer = stack.GetBuffer()[temp..];
-        stackBuffer[..argumentCount].CopyTo(stackBuffer[variableArgumentCount..]);
-        stackBuffer.Slice(argumentCount, variableArgumentCount).CopyTo(stackBuffer);
+        MoveVarArgs(stackBuffer, argumentCount, variableArgumentCount);
+
         return (argumentCount, variableArgumentCount);
     }
 
@@ -4544,9 +4587,7 @@ public static partial class LuaVirtualMachine
             var stackBuffer = stack.GetBuffer();
             if (argumentCount > 0)
             {
-                stackBuffer
-                    .Slice(newBase, argumentCount)
-                    .CopyTo(stackBuffer.Slice(currentBase, argumentCount));
+                MemoryMarshalEx.MoveValues(stackBuffer, newBase, currentBase, argumentCount);
             }
 
             newBase = currentBase;

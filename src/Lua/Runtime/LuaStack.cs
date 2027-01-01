@@ -70,7 +70,7 @@ public sealed class LuaStack(int initialSize = 256)
     public void PushRange(params ReadOnlySpan<LuaValue> values)
     {
         EnsureCapacity(top + values.Length);
-        values.CopyTo(array.AsSpan()[top..]);
+        MemoryMarshalEx.CopyValues(values, array.AsSpan(top, values.Length));
         top += values.Length;
     }
 
@@ -97,7 +97,7 @@ public sealed class LuaStack(int initialSize = 256)
     internal void PushRange(LuaValue first, ReadOnlySpan<LuaValue> values)
     {
         EnsureCapacity(top + 1 + values.Length);
-        values.CopyTo(array.AsSpan(top + 1));
+        MemoryMarshalEx.CopyValues(values, array.AsSpan(top + 1, values.Length));
         array[top] = first;
         top += 1 + values.Length;
     }
@@ -125,7 +125,7 @@ public sealed class LuaStack(int initialSize = 256)
             return;
         }
 
-        array.AsSpan(newSize, top - newSize).Clear();
+        MemoryMarshalEx.ClearValues(array.AsSpan(newSize, top - newSize));
         top = newSize;
     }
 
@@ -137,7 +137,7 @@ public sealed class LuaStack(int initialSize = 256)
             return;
         }
 
-        array.AsSpan(newSize, top - newSize).Clear();
+        MemoryMarshalEx.ClearValues(array.AsSpan(newSize, top - newSize));
         top = newSize;
     }
 

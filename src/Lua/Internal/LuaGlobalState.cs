@@ -52,6 +52,9 @@ sealed class LuaGlobalState
     /// <summary>See <see cref="Standard.Internal.MatchState.Rent"/>.</summary>
     internal Standard.Internal.MatchState? IdleMatchState;
 
+    /// <summary>Scratch builder for <c>string.format</c>, cleared between uses.</summary>
+    internal System.Text.StringBuilder? IdleFormatBuilder;
+
     // Luau helper functions referenced by OpCode.LoadBuiltin (see LuaBuiltins).
     LuaValue[]? builtins;
 

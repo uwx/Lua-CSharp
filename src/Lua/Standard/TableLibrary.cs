@@ -82,19 +82,51 @@ public sealed class TableLibrary
         return (int)length;
     }
 
-    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
-    public static async ValueTask<int> Concat(
+    static bool HasLenMetamethod(LuaTable table, LuaGlobalState globalState) =>
+        ((LuaValue)table).TryGetMetamethod(globalState, MetamethodKeys.Len, out _);
+
+    public static ValueTask<int> Concat(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
     )
     {
         var arg0 = context.GetArgument<LuaTable>(0);
+        if (!HasLenMetamethod(arg0, context.GlobalState))
+        {
+            var arg1 = context.HasArgument(1) ? context.GetStringArgument(1) : "";
+            var arg2 = context.HasArgument(2) ? ToInteger(context.GetArgument<double>(2)) : 1;
+            var arg3 = context.HasArgument(3)
+                ? ToInteger(context.GetArgument<double>(3))
+                : arg0.ArrayLength;
+            return new(ConcatCore(context, arg0, arg1, arg2, arg3));
+        }
+
+        return ConcatAsync(context, arg0, cancellationToken);
+    }
+
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    static async ValueTask<int> ConcatAsync(
+        LuaFunctionExecutionContext context,
+        LuaTable arg0,
+        CancellationToken cancellationToken
+    )
+    {
         var arg1 = context.HasArgument(1) ? context.GetStringArgument(1) : "";
         var arg2 = context.HasArgument(2) ? ToInteger(context.GetArgument<double>(2)) : 1;
         var arg3 = context.HasArgument(3)
             ? ToInteger(context.GetArgument<double>(3))
             : await GetLengthAsync(context.State, arg0, cancellationToken);
+        return ConcatCore(context, arg0, arg1, arg2, arg3);
+    }
 
+    static int ConcatCore(
+        LuaFunctionExecutionContext context,
+        LuaTable arg0,
+        string arg1,
+        long arg2,
+        long arg3
+    )
+    {
         if (arg2 > arg3)
             return context.Return("");
 
@@ -149,15 +181,33 @@ public sealed class TableLibrary
         return context.Return(builder.AsSpan().ToString());
     }
 
-    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
-    public static async ValueTask<int> Insert(
+    public static ValueTask<int> Insert(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
     )
     {
         var table = context.GetArgument<LuaTable>(0);
+        if (!HasLenMetamethod(table, context.GlobalState))
+        {
+            return new(InsertCore(context, table, table.ArrayLength));
+        }
 
+        return InsertAsync(context, table, cancellationToken);
+    }
+
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    static async ValueTask<int> InsertAsync(
+        LuaFunctionExecutionContext context,
+        LuaTable table,
+        CancellationToken cancellationToken
+    )
+    {
         var length = await GetLengthAsync(context.State, table, cancellationToken);
+        return InsertCore(context, table, length);
+    }
+
+    static int InsertCore(LuaFunctionExecutionContext context, LuaTable table, int length)
+    {
         if (length == int.MaxValue)
         {
             throw new LuaRuntimeException(context.State, "table length is out of range");
@@ -212,14 +262,33 @@ public sealed class TableLibrary
         return new(context.Return(table));
     }
 
-    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
-    public static async ValueTask<int> Remove(
+    public static ValueTask<int> Remove(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
     )
     {
         var table = context.GetArgument<LuaTable>(0);
+        if (!HasLenMetamethod(table, context.GlobalState))
+        {
+            return new(RemoveCore(context, table, table.ArrayLength));
+        }
+
+        return RemoveAsync(context, table, cancellationToken);
+    }
+
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    static async ValueTask<int> RemoveAsync(
+        LuaFunctionExecutionContext context,
+        LuaTable table,
+        CancellationToken cancellationToken
+    )
+    {
         var length = await GetLengthAsync(context.State, table, cancellationToken);
+        return RemoveCore(context, table, length);
+    }
+
+    static int RemoveCore(LuaFunctionExecutionContext context, LuaTable table, int length)
+    {
         var position = context.HasArgument(1)
             ? Math.Truncate(context.GetArgument<double>(1))
             : length;
@@ -493,18 +562,45 @@ public sealed class TableLibrary
         table.SwapIntegerValues(i + 1, j + 1);
     }
 
-    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
-    public static async ValueTask<int> Unpack(
+    public static ValueTask<int> Unpack(
         LuaFunctionExecutionContext context,
         CancellationToken cancellationToken
     )
     {
         var arg0 = context.GetArgument<LuaTable>(0);
+        if (!HasLenMetamethod(arg0, context.GlobalState))
+        {
+            var arg1 = context.HasArgument(1) ? ToInteger(context.GetArgument<double>(1)) : 1;
+            var arg2 = context.HasArgument(2)
+                ? ToInteger(context.GetArgument<double>(2))
+                : arg0.ArrayLength;
+            return new(UnpackCore(context, arg0, arg1, arg2));
+        }
+
+        return UnpackAsync(context, arg0, cancellationToken);
+    }
+
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    static async ValueTask<int> UnpackAsync(
+        LuaFunctionExecutionContext context,
+        LuaTable arg0,
+        CancellationToken cancellationToken
+    )
+    {
         var arg1 = context.HasArgument(1) ? ToInteger(context.GetArgument<double>(1)) : 1;
         var arg2 = context.HasArgument(2)
             ? ToInteger(context.GetArgument<double>(2))
             : await GetLengthAsync(context.State, arg0, cancellationToken);
+        return UnpackCore(context, arg0, arg1, arg2);
+    }
 
+    static int UnpackCore(
+        LuaFunctionExecutionContext context,
+        LuaTable arg0,
+        long arg1,
+        long arg2
+    )
+    {
         if (arg1 > arg2)
             return context.Return();
         var distance = unchecked((ulong)arg2 - (ulong)arg1);
