@@ -365,6 +365,56 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     }
 
     /// <summary>
+    /// Writes <paramref name="value"/> to a new array index beyond the array part, within the range
+    /// the indexer would grow the array part for. The caller must have checked that the table has no
+    /// metatable, so no <c>__newindex</c> applies.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TrySetNewArrayValue(in LuaValue key, in LuaValue value)
+    {
+        int index;
+        if (key.Type is LuaValueType.Integer)
+        {
+            var integer = key.ReadAsInt64();
+            index = (int)integer;
+            if (index != integer)
+            {
+                return false;
+            }
+        }
+        else if (key.Type is LuaValueType.Number)
+        {
+            var number = key.ReadAsDouble();
+            index = (int)number;
+            if (index != number)
+            {
+                return false;
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        var capacity = storage.RawArrayLength;
+        var distance = index - capacity;
+        if (
+            distance <= MaxDistance
+            && 0 < index
+            && index < MaxArraySize
+            && index <= Math.Max(capacity * 2, 8)
+        )
+        {
+            ThrowIfReadOnly();
+            storage = PromoteForArrayCapability(storage, index);
+            storage.SetArrayValue(index, value);
+            return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Assigns to a slot the array part already has, unless that could call <c>__newindex</c>. False
     /// means nothing was written and the assignment has to go the ordinary way.
     /// </summary>

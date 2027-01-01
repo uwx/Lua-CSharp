@@ -681,8 +681,7 @@ public class LuaState : IDisposable
         }
     }
 
-    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
-    internal async ValueTask<int> RunCoreAsync(
+    internal ValueTask<int> RunCoreAsync(
         LuaFunction function,
         int argumentCount,
         int returnBase,
@@ -699,6 +698,7 @@ public class LuaState : IDisposable
         var previousCallerPrototype = state.LastCallerPrototype;
         var previousPc = state.LastPc;
         var entered = EnterExecution();
+        ValueTask<int> task;
         try
         {
             state.ThrowIfCancellationRequested(cancellationToken);
@@ -711,31 +711,114 @@ public class LuaState : IDisposable
                 ArgumentCount = argumentCount,
                 ReturnFrameBase = returnBase,
             };
-            if (CallOrReturnHookMask.Value != 0 && !IsInHook)
-            {
-                return await LuaVirtualMachine.ExecuteCallHook(context, cancellationToken);
-            }
-
-            return await function.Func(context, cancellationToken);
+            task =
+                CallOrReturnHookMask.Value != 0 && !IsInHook
+                    ? LuaVirtualMachine.ExecuteCallHook(context, cancellationToken)
+                    : function.Func(context, cancellationToken);
         }
         catch (Exception exception)
-            when (ErrorHandlerIndex != 0 && exception is not OperationCanceledException)
         {
-            var handled = await HandleErrorAsync(exception, cancellationToken);
-            Stack.PopUntil(returnBase);
+            return FailRunCoreAsync(
+                this,
+                exception,
+                callStackTop,
+                previousCallerPrototype,
+                previousPc,
+                entered,
+                returnBase,
+                cancellationToken
+            );
+        }
+
+        if (task.IsCompletedSuccessfully)
+        {
+            var result = task.GetAwaiter().GetResult();
+            state.PopCallStackFrameUntil(callStackTop);
+            state.LastCallerPrototype = previousCallerPrototype;
+            state.LastPc = previousPc;
+            state.ExitExecution(entered);
+            return new(result);
+        }
+
+        return AwaitRunCoreAsync(
+            this,
+            task,
+            callStackTop,
+            previousCallerPrototype,
+            previousPc,
+            entered,
+            returnBase,
+            cancellationToken
+        );
+    }
+
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    static async ValueTask<int> FailRunCoreAsync(
+        LuaState state,
+        Exception exception,
+        int callStackTop,
+        Prototype? previousCallerPrototype,
+        int previousPc,
+        bool entered,
+        int returnBase,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            if (state.ErrorHandlerIndex != 0 && exception is not OperationCanceledException)
+            {
+                var handled = await state.HandleErrorAsync(exception, cancellationToken);
+                state.Stack.PopUntil(returnBase);
+                throw handled;
+            }
+
+            state.Stack.PopUntil(returnBase);
+            throw exception;
+        }
+        finally
+        {
+            state.PopCallStackFrameUntil(callStackTop);
+            state.LastCallerPrototype = previousCallerPrototype;
+            state.LastPc = previousPc;
+            state.ExitExecution(entered);
+        }
+    }
+
+    [AsyncMethodBuilder(typeof(LightAsyncValueTaskMethodBuilder<>))]
+    static async ValueTask<int> AwaitRunCoreAsync(
+        LuaState state,
+        ValueTask<int> task,
+        int callStackTop,
+        Prototype? previousCallerPrototype,
+        int previousPc,
+        bool entered,
+        int returnBase,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            return await task;
+        }
+        catch (Exception exception)
+            when (state.ErrorHandlerIndex != 0 && exception is not OperationCanceledException)
+        {
+            var handled = await state.HandleErrorAsync(exception, cancellationToken);
+            state.Stack.PopUntil(returnBase);
             throw handled;
         }
         catch
         {
-            Stack.PopUntil(returnBase);
+            state.Stack.PopUntil(returnBase);
             throw;
         }
         finally
         {
-            PopCallStackFrameUntil(callStackTop);
-            LastCallerPrototype = previousCallerPrototype;
-            LastPc = previousPc;
-            ExitExecution(entered);
+            state.PopCallStackFrameUntil(callStackTop);
+            state.LastCallerPrototype = previousCallerPrototype;
+            state.LastPc = previousPc;
+            state.ExitExecution(entered);
         }
     }
 

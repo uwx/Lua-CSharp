@@ -512,8 +512,11 @@ sealed class MatchState : IDisposable
             return MatchClassAscii(c, cl);
         }
 
+        // Pattern classes are ASCII; lowercasing without the culture-aware char.ToLower keeps
+        // non-ASCII class letters as literals, which is what the switch's default case does.
+        var lower = cl < 128 ? (char)(cl | 0x20) : cl;
         bool res;
-        switch (char.ToLower(cl))
+        switch (lower)
         {
             case 'a':
                 res = char.IsLetter(c);

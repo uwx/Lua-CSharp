@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Runtime.CompilerServices;
 using Lua.Internal;
 using Lua.Internal.CompilerServices;
@@ -130,55 +131,69 @@ public sealed class TableLibrary
         if (arg2 > arg3)
             return context.Return("");
 
-        using PooledList<char> builder = new(512);
+        Span<char> initialBuffer = stackalloc char[256];
+        var builder = new ValueStringBuilder(initialBuffer);
         Span<char> numberBuffer = stackalloc char[32];
-
-        for (var i = arg2; ; i++)
+        try
         {
-            var value = arg0[i];
+            for (var i = arg2; ; i++)
+            {
+                var value = arg0[i];
 
-            if (value.Type is LuaValueType.String)
-            {
-                builder.AddRange(value.ReadAsString());
-            }
-            else if (value.Type is LuaValueType.Integer)
-            {
-                value.ReadAsInt64().TryFormat(numberBuffer, out var written, default, CultureInfo.InvariantCulture);
-                builder.AddRange(numberBuffer[..written]);
-            }
-            else if (value.Type is LuaValueType.Number)
-            {
-                var number = value.ReadAsDouble();
-                if (
-                    NumberFormatter.TryFormat(
-                        number,
-                        numberBuffer,
-                        out var written,
-                        context.State.Platform.NumberFormat
-                    )
-                )
+                if (value.Type is LuaValueType.String)
                 {
-                    builder.AddRange(numberBuffer[..written]);
+                    builder.Append(value.ReadAsString());
+                }
+                else if (value.Type is LuaValueType.Integer)
+                {
+                    value
+                        .ReadAsInt64()
+                        .TryFormat(
+                            numberBuffer,
+                            out var written,
+                            default,
+                            CultureInfo.InvariantCulture
+                        );
+                    builder.Append(numberBuffer[..written]);
+                }
+                else if (value.Type is LuaValueType.Number)
+                {
+                    var number = value.ReadAsDouble();
+                    if (
+                        NumberFormatter.TryFormat(
+                            number,
+                            numberBuffer,
+                            out var written,
+                            context.State.Platform.NumberFormat
+                        )
+                    )
+                    {
+                        builder.Append(numberBuffer[..written]);
+                    }
+                    else
+                    {
+                        builder.Append(value.ToLuaString(context.State.Platform.NumberFormat));
+                    }
                 }
                 else
                 {
-                    builder.AddRange(value.ToLuaString(context.State.Platform.NumberFormat));
+                    throw new LuaRuntimeException(
+                        context.State,
+                        $"invalid value ({value.Type}) at index {i} in table for 'concat'"
+                    );
                 }
-            }
-            else
-            {
-                throw new LuaRuntimeException(
-                    context.State,
-                    $"invalid value ({value.Type}) at index {i} in table for 'concat'"
-                );
+
+                if (i == arg3)
+                    break;
+                builder.Append(arg1);
             }
 
-            if (i == arg3)
-                break;
-            builder.AddRange(arg1);
+            return context.Return(builder.ToString());
         }
-
-        return context.Return(builder.AsSpan().ToString());
+        finally
+        {
+            builder.Dispose();
+        }
     }
 
     public static ValueTask<int> Insert(

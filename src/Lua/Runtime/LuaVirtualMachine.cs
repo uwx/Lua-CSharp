@@ -1863,7 +1863,17 @@ public static partial class LuaVirtualMachine
 
             if (table.TryReadTable(out var luaTable))
             {
-                if (luaTable.TrySetArraySlot(vb, RKC(ref stackHead, ref constHead, instruction)))
+                ref readonly var newValue = ref RKC(ref stackHead, ref constHead, instruction);
+                if (luaTable.TrySetArraySlot(vb, newValue))
+                {
+                    LuaTableDiagnostics.RecordSetTableFast();
+                    return true;
+                }
+
+                if (
+                    luaTable.Metatable is null
+                    && luaTable.TrySetNewArrayValue(vb, newValue)
+                )
                 {
                     LuaTableDiagnostics.RecordSetTableFast();
                     return true;
@@ -1872,11 +1882,7 @@ public static partial class LuaVirtualMachine
                 ref var valueRef = ref luaTable.FindValueForWrite(vb);
                 if (!Unsafe.IsNullRef(ref valueRef) && valueRef.Type != LuaValueType.Nil)
                 {
-                    luaTable.SetExistingValue(
-                        vb,
-                        ref valueRef,
-                        RKC(ref stackHead, ref constHead, instruction)
-                    );
+                    luaTable.SetExistingValue(vb, ref valueRef, newValue);
                     LuaTableDiagnostics.RecordSetTableFast();
                     return true;
                 }

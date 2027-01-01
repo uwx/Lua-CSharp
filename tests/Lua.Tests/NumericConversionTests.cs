@@ -1,3 +1,4 @@
+using System.Globalization;
 using Lua.Standard;
 
 namespace Lua.Tests;
@@ -51,6 +52,41 @@ public class NumericConversionTests
         using var state = CreateState();
         var values = await state.CallAsync(state.Environment["tonumber"], [text, radix]);
         Assert.That(values[0], Is.EqualTo(LuaValue.Nil));
+    }
+
+    [TestCase("0")]
+    [TestCase("-0")]
+    [TestCase("+7")]
+    [TestCase("00012")]
+    [TestCase("12.5")]
+    [TestCase(".5")]
+    [TestCase("5.")]
+    [TestCase("0.1")]
+    [TestCase("0.3")]
+    [TestCase("2.675")]
+    [TestCase("  -12.345\t")]
+    [TestCase("123456789012345")]
+    [TestCase("1234567890123456")]
+    [TestCase("0.123456789012345")]
+    [TestCase("0.000000000000001")]
+    [TestCase("999999999999999")]
+    [TestCase("1e5")]
+    [TestCase("1.5e-3")]
+    [TestCase("1.25e+2")]
+    public async Task DecimalTextParsingMatchesManagedDoubleParser(string text)
+    {
+        using var state = CreateState();
+        var values = await state.CallAsync(state.Environment["tonumber"], [text]);
+        Assert.That(
+            double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var expected),
+            Is.True
+        );
+        var actual = values[0].Read<double>();
+        Assert.That(
+            BitConverter.DoubleToInt64Bits(actual),
+            Is.EqualTo(BitConverter.DoubleToInt64Bits(expected)),
+            text
+        );
     }
 
     [Test]

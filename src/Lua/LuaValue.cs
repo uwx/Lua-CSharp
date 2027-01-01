@@ -803,6 +803,53 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             return TryParseHexToDouble(span, sign, out result);
         }
 
+        // Plain decimal numerals of at most 15 digits: the mantissa and 10^scale are both exact
+        // doubles, so one division is correctly rounded.
+        var digits = 0;
+        var mantissa = 0UL;
+        var scale = 0;
+        var seenDot = false;
+        var simple = true;
+        for (var i = 0; i < span.Length; i++)
+        {
+            var c = span[i];
+            if (c is >= '0' and <= '9')
+            {
+                if (++digits > 15)
+                {
+                    simple = false;
+                    break;
+                }
+
+                mantissa = mantissa * 10 + (uint)(c - '0');
+                if (seenDot)
+                {
+                    scale++;
+                }
+            }
+            else if (c == '.' && !seenDot)
+            {
+                seenDot = true;
+            }
+            else
+            {
+                simple = false;
+                break;
+            }
+        }
+
+        if (simple && digits > 0)
+        {
+            var value = (double)mantissa;
+            if (scale > 0)
+            {
+                value /= Pow10[scale];
+            }
+
+            result = sign < 0 ? -value : value;
+            return true;
+        }
+
         return double.TryParse(
             numberText,
             NumberStyles.Float,
@@ -810,6 +857,26 @@ public readonly struct LuaValue : IEquatable<LuaValue>
             out result
         );
     }
+
+    static readonly double[] Pow10 =
+    [
+        1,
+        10,
+        100,
+        1_000,
+        10_000,
+        100_000,
+        1_000_000,
+        10_000_000,
+        100_000_000,
+        1_000_000_000,
+        10_000_000_000,
+        100_000_000_000,
+        1_000_000_000_000,
+        10_000_000_000_000,
+        100_000_000_000_000,
+        1_000_000_000_000_000,
+    ];
 
     private static bool TryParseHexToDouble(ReadOnlySpan<char> span, int sign, out double result)
     {
