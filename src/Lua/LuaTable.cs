@@ -322,12 +322,22 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
 
     /// <summary>The value stored for <paramref name="key"/>, possibly nil, or a null reference.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal ref readonly LuaValue FindValue(in LuaValue key)
+    internal ref readonly LuaValue FindValue(in LuaValue key) => ref storage.FindValue(key);
+
+    /// <summary>
+    /// <see cref="FindValue"/> for a key that is likely an array index. Larger when inlined, so it is
+    /// only for where such keys occur.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref readonly LuaValue FindIndexed(in LuaValue key)
     {
-        ref var slot = ref FindArraySlot(key, out _);
-        if (!Unsafe.IsNullRef(ref slot))
+        if (key.Type is not LuaValueType.String)
         {
-            return ref slot;
+            ref var slot = ref FindArraySlot(key, out _);
+            if (!Unsafe.IsNullRef(ref slot))
+            {
+                return ref slot;
+            }
         }
 
         return ref storage.FindValue(key);
@@ -361,6 +371,11 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TrySetArraySlot(in LuaValue key, in LuaValue value)
     {
+        if (key.Type is LuaValueType.String)
+        {
+            return false;
+        }
+
         ref var slot = ref FindArraySlot(key, out var isLast);
 
         // Filling the last slot has to absorb successors from the hash part, see EnsureArrayCapacity.

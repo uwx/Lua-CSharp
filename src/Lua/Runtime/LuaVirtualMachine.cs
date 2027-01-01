@@ -518,8 +518,6 @@ public static partial class LuaVirtualMachine
         return context.ExecuteClosureAsyncImpl();
     }
 
-    static long DummyHookCount;
-    static bool DummyLineHookEnabled;
     static bool DummyHooksActive;
 
     static bool MoveNext(VirtualMachineExecutionContext context)
@@ -567,12 +565,6 @@ public static partial class LuaVirtualMachine
             // HeadRef, not element 0: a prototype with no constants has an empty constant span, and this
             // is the base of an indexed walk, not an access (see MemoryMarshalEx.UnsafeHeadRef).
             ref var constHead = ref MemoryMarshalEx.UnsafeHeadRef(context.Prototype.Constants);
-            ref var lineHookFlag = ref context.State.IsInHook
-                ? ref DummyLineHookEnabled
-                : ref context.State.IsLineHookEnabled;
-            ref var hookCount = ref context.State.IsInHook
-                ? ref DummyHookCount
-                : ref context.State.HookCount;
             // Fast path: skip all per-instruction hook bookkeeping when no count/line
             // hooks are installed. This is a ref so sethook()/removehook() mid-execution
             // still take effect immediately.
@@ -614,7 +606,13 @@ public static partial class LuaVirtualMachine
                 LuaVmDiagnostics.CountInstruction();
                 if (hooksActive)
                 {
-                    if (--hookCount == 0 || (lineHookFlag && context.Pc != context.LastHookPc))
+                    // Read through the state rather than from refs like hooksActive: those would
+                    // occupy registers, or be reloaded from the stack, on every instruction.
+                    var state = context.State;
+                    if (
+                        --state.HookCount == 0
+                        || (state.IsLineHookEnabled && context.Pc != context.LastHookPc)
+                    )
                     {
                         goto LineHook;
                     }
@@ -1525,13 +1523,10 @@ public static partial class LuaVirtualMachine
         doRestart = false;
         if (vb.TryReadTable(out var luaTable))
         {
-            ref readonly var found = ref FindField(
-                context,
-                luaTable,
-                ref stackHead,
-                ref constHead,
-                instruction.C
-            );
+            var c = instruction.C;
+            ref readonly var found = ref c < 256
+                ? ref luaTable.FindIndexed(Unsafe.Add(ref stackHead, c))
+                : ref FindField(context, luaTable, ref stackHead, ref constHead, c);
             if (!Unsafe.IsNullRef(in found) && found.Type is not LuaValueType.Nil)
             {
                 stack.GetWithNotifyTop(instruction.A + frameBase) = found;
@@ -3196,7 +3191,7 @@ public static partial class LuaVirtualMachine
         }
 
         LuaValue key = index + 1;
-        ref readonly var value = ref table.FindValue(key);
+        ref readonly var value = ref table.FindIndexed(key);
         if (Unsafe.IsNullRef(in value) || value.Type is LuaValueType.Nil)
         {
             WriteIteratorResults(context, RA, default, default);
