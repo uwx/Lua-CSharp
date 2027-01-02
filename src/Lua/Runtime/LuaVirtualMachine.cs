@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Text;
 using System.Runtime.CompilerServices;
 #if NFM_WORLD
 using FixedMathSharp;
@@ -19,6 +20,16 @@ public static partial class LuaVirtualMachine
 {
     class VirtualMachineExecutionContext : IPoolNode<VirtualMachineExecutionContext>
     {
+        // Contexts are only ever used by one thread at a time, so an idle list per thread needs no
+        // atomics. (The global LinkedPool costs two interlocked exchanges per closure call.)
+        [ThreadStatic]
+        static VirtualMachineExecutionContext? idleContexts;
+
+        [ThreadStatic]
+        static int idleContextCount;
+
+        const int MaxIdleContexts = 16;
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static VirtualMachineExecutionContext Get(
             LuaState state,
@@ -26,9 +37,16 @@ public static partial class LuaVirtualMachine
             CancellationToken cancellationToken
         )
         {
-            if (!pool.TryPop(out var executionContext))
+            var executionContext = idleContexts;
+            if (executionContext is null)
             {
                 executionContext = new();
+            }
+            else
+            {
+                idleContexts = executionContext.nextNode;
+                executionContext.nextNode = null;
+                idleContextCount--;
             }
 
             executionContext.Init(state, frame, cancellationToken);
@@ -91,8 +109,6 @@ public static partial class LuaVirtualMachine
         public int BaseCallStackCount;
 
         public PostOperationType PostOperation;
-
-        static LinkedPool<VirtualMachineExecutionContext> pool;
 
         VirtualMachineExecutionContext? nextNode;
 
@@ -456,7 +472,12 @@ public static partial class LuaVirtualMachine
                 NextIteratorTable = null;
                 Task = default;
                 CancellationToken = default;
-                pool.TryPush(this);
+                if (idleContextCount < MaxIdleContexts)
+                {
+                    nextNode = idleContexts;
+                    idleContexts = this;
+                    idleContextCount++;
+                }
             }
 
             static void ThrowAttemptedToYieldDuringSyncExecution(LuaState state)
@@ -1161,6 +1182,7 @@ public static partial class LuaVirtualMachine
         return;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void OpTestSet(VirtualMachineExecutionContext context, LuaStack stack, Instruction instruction,
         int frameBase, int iA)
     {
@@ -1439,6 +1461,7 @@ public static partial class LuaVirtualMachine
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void OpJmp(VirtualMachineExecutionContext context, Instruction instruction, int iA, int frameBase)
     {
         Markers.Jmp();
@@ -1795,6 +1818,7 @@ public static partial class LuaVirtualMachine
         return;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void OpLoadNil(int iA, int frameBase, Instruction instruction, LuaStack stack)
     {
         Markers.LoadNil();
@@ -1943,6 +1967,7 @@ public static partial class LuaVirtualMachine
         return;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void OpNot(LuaStack stack, int frameBase, int iA, Instruction instruction)
     {
         Markers.Not();
@@ -2617,16 +2642,24 @@ public static partial class LuaVirtualMachine
                         static (span, pair) =>
                         {
                             var (stack, index) = pair;
-                            foreach (var v in stack.AsSpan().Slice(index))
+                            var end = stack.Count;
+                            for (var i = index; i < end; i++)
                             {
-                                var s = v.ReadAsString();
-                                if (s.Length == 0)
+                                var s = stack.FastGet(i).ReadAsString();
+                                if (s.Length <= 32)
                                 {
-                                    continue;
-                                }
+                                    for (var j = 0; j < s.Length; j++)
+                                    {
+                                        span[j] = s[j];
+                                    }
 
-                                s.AsSpan().CopyTo(span);
-                                span = span[s.Length..];
+                                    span = span[s.Length..];
+                                }
+                                else
+                                {
+                                    s.AsSpan().CopyTo(span);
+                                    span = span[s.Length..];
+                                }
                             }
                         }
                     ),
@@ -2767,6 +2800,7 @@ public static partial class LuaVirtualMachine
         doRestart = false;
         return FuncCall(context, state, func, argumentCount, newFrame.ReturnBase);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static bool FuncCall(
             VirtualMachineExecutionContext context,
             LuaState state,
@@ -3158,6 +3192,42 @@ public static partial class LuaVirtualMachine
         var stack = context.Stack;
         var control = stack.Get(RA + 2);
 
+        // Fast path: a table whose storage is array-only. `next` is then a scan of the array part,
+        // which this walks directly instead of paying the storage dispatch and key/value pair
+        // copies of the generic path on every step.
+        if (table.TryGetArrayOnlySpan(out var array))
+        {
+            int start;
+            if (control.Type is LuaValueType.Nil)
+            {
+                start = 0;
+            }
+            else if (!LuaTableArrayPart.TryGetIndex(control, array.Length, out start))
+            {
+                // Not a key of this table: let the generic path raise "invalid key to 'next'".
+                return false;
+            }
+
+            for (var i = start; i < array.Length; i++)
+            {
+                var value = array[i];
+                if (value.Type is LuaValueType.Nil)
+                {
+                    continue;
+                }
+
+                WriteIteratorResults(context, RA, new LuaValue(i + 1), value);
+                context.NextIteratorTable = null;
+                context.NextIteratorSlot = -1;
+                return true;
+            }
+
+            WriteIteratorResults(context, RA, default, default);
+            context.NextIteratorTable = null;
+            context.NextIteratorSlot = -1;
+            return true;
+        }
+
         KeyValuePair<LuaValue, LuaValue> pair = default;
         var slot = -1;
         bool hasPair;
@@ -3242,10 +3312,26 @@ public static partial class LuaVirtualMachine
     {
         var stack = context.Stack;
         var returnBase = RA + 3;
+        var c = context.Instruction.C;
+        if (c == 2)
+        {
+            stack.SetTop(returnBase + 2);
+            stack.FastGet(returnBase) = key;
+            stack.FastGet(returnBase + 1) = value;
+            return;
+        }
+
+        if (c == 1)
+        {
+            stack.SetTop(returnBase + 1);
+            stack.FastGet(returnBase) = key;
+            return;
+        }
+
         stack.SetTop(returnBase + 2);
         stack.FastGet(returnBase) = key;
         stack.FastGet(returnBase + 1) = value;
-        stack.SetTop(returnBase + context.Instruction.C);
+        stack.SetTop(returnBase + c);
     }
 
     // ReSharper disable once InconsistentNaming

@@ -52,6 +52,7 @@ sealed class LuaArrayTableStorage : LuaTableStorage
     /// <summary>Grows for the write itself (<see cref="LuaTableStorage.SetArrayValue"/>) -- the
     /// indexer's array branch is the one place a table grows on nearly every call, and a separate
     /// growth dispatch there would double the virtual dispatches of the write.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override void SetArrayValue(int index, in LuaValue value)
     {
         part.EnsureCapacity(index);

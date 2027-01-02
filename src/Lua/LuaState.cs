@@ -714,7 +714,9 @@ public class LuaState : IDisposable
             task =
                 CallOrReturnHookMask.Value != 0 && !IsInHook
                     ? LuaVirtualMachine.ExecuteCallHook(context, cancellationToken)
-                    : function.Func(context, cancellationToken);
+                    : function is LuaClosure
+                        ? LuaVirtualMachine.ExecuteClosureAsync(state, cancellationToken)
+                        : function.Func(context, cancellationToken);
         }
         catch (Exception exception)
         {
@@ -827,7 +829,10 @@ public class LuaState : IDisposable
     {
         // Nested host re-entry (Lua calling C# that calls Lua again) must not count: only the
         // outermost entry owns the 0 -> 1 transition that later reports global quiescence.
-        // A compare-exchange keeps that decision atomic across coroutine resumes and host calls.
+        // A plain load settles the common nested case without an atomic; a compare-exchange keeps
+        // the 0 -> 1 decision atomic across coroutine resumes and host calls.
+        if (Volatile.Read(ref GlobalState.ActiveExecutions) != 0)
+            return false;
         return Interlocked.CompareExchange(ref GlobalState.ActiveExecutions, 1, 0) == 0;
     }
 

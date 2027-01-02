@@ -38,17 +38,28 @@ public readonly record struct LuaFunctionExecutionContext
         }
     }
 
+    /// <summary>
+    /// Argument <paramref name="index"/> without slicing <see cref="Arguments"/>: arguments sit at
+    /// <c>Stack.Count - ArgumentCount</c> onwards. The caller checks the index.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    ref LuaValue GetArgumentRef(int index)
+    {
+        var stack = State.Stack;
+        return ref stack.FastGet(stack.Count - ArgumentCount + index);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool HasArgument(int index)
     {
-        return ArgumentCount > index && Arguments[index].Type is not LuaValueType.Nil;
+        return ArgumentCount > index && GetArgumentRef(index).Type is not LuaValueType.Nil;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public LuaValue GetArgument(int index)
     {
         ThrowIfArgumentNotExists(index);
-        return Arguments[index];
+        return GetArgumentRef(index);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -59,7 +70,7 @@ public readonly record struct LuaFunctionExecutionContext
             return defaultValue;
         }
 
-        return Arguments[index];
+        return GetArgumentRef(index);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -67,7 +78,7 @@ public readonly record struct LuaFunctionExecutionContext
     {
         if (ArgumentCount <= index)
             ThrowMissingArgument<T>(index);
-        return ReadArgument<T>(index, in Arguments[index]);
+        return ReadArgument<T>(index, in GetArgumentRef(index));
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -88,7 +99,7 @@ public readonly record struct LuaFunctionExecutionContext
     {
         if (ArgumentCount <= index)
             ThrowMissingArgument<string>(index);
-        var argument = Arguments[index];
+        var argument = GetArgumentRef(index);
         if (argument.TryReadString(out var text))
             return text;
         if (argument.Type is LuaValueType.Number or LuaValueType.Integer)
@@ -118,7 +129,7 @@ public readonly record struct LuaFunctionExecutionContext
             return defaultValue;
         }
 
-        ref readonly var arg = ref Arguments[index];
+        ref readonly var arg = ref GetArgumentRef(index);
 
         if (arg.Type is LuaValueType.Nil)
         {

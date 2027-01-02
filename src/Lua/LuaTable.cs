@@ -155,6 +155,7 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     /// String/StringAndArray already have one; Value is left as-is (it is handled specially by the
     /// caller, since it has no fast string part at all).
     /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     static LuaTableStorage PromoteForStringWrite(LuaTableStorage storage)
     {
         return storage.Kind switch
@@ -175,6 +176,7 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     /// <see cref="LuaTableStorage.EnsureArrayCapacityInPlace"/> (<see cref="EnsureArrayCapacity"/>).
     /// Used by both.
     /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     static LuaTableStorage PromoteForArrayCapability(LuaTableStorage storage, int minCapacity)
     {
         return storage.Kind switch
@@ -195,6 +197,7 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
 
     /// <summary>Promotes <paramref name="storage"/> to the terminal <see cref="LuaValueTableStorage"/>,
     /// migrating whatever it already held. A no-op if it is already that kind.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
     static LuaTableStorage PromoteForGenericWrite(LuaTableStorage storage)
     {
         return storage.Kind switch
@@ -406,7 +409,16 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
         )
         {
             ThrowIfReadOnly();
-            storage = PromoteForArrayCapability(storage, index);
+            if (
+                storage.Kind
+                is LuaTableStorageKind.Empty
+                    or LuaTableStorageKind.SmallArray
+                    or LuaTableStorageKind.String
+            )
+            {
+                storage = PromoteForArrayCapability(storage, index);
+            }
+
             storage.SetArrayValue(index, value);
             return true;
         }
@@ -695,6 +707,23 @@ public sealed class LuaTable : IEnumerable<KeyValuePair<LuaValue, LuaValue>>
     }
 
     public ReadOnlySpan<LuaValue> GetArrayReadOnlySpan() => storage.ArraySpan;
+
+    /// <summary>
+    /// The array part's span when the table has no hash part at all. The VM's <c>pairs</c> fast path
+    /// scans it directly instead of paying a virtual storage call and a key/value pair copy per step.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryGetArrayOnlySpan(out Span<LuaValue> array)
+    {
+        if (storage is LuaArrayTableStorage or LuaSmallArrayTableStorage)
+        {
+            array = storage.ArraySpan;
+            return true;
+        }
+
+        array = default;
+        return false;
+    }
 
     internal void EnsureArrayCapacity(int newCapacity)
     {

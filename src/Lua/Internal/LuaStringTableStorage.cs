@@ -49,6 +49,7 @@ sealed class LuaStringTableStorage : LuaTableStorage
         return ref Unsafe.NullRef<LuaValue>();
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override ref LuaValue FindString(string key, uint hash, ref int slot) =>
         ref strings.FindValue(key, hash, ref slot);
 

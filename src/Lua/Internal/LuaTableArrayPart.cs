@@ -35,12 +35,14 @@ struct LuaTableArrayPart
 
     public readonly int Length => array.Length;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public readonly Span<LuaValue> AsSpan() => array.AsSpan();
 
     public readonly Memory<LuaValue> AsMemory() => array.AsMemory();
 
     /// <summary>Grows the backing array in place to at least <paramref name="newCapacity"/> slots,
     /// using the same "8 or next power of two" ladder the pre-split <c>GrowArray</c> used.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void EnsureCapacity(int newCapacity)
     {
         if (array.Length >= newCapacity)

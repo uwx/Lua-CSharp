@@ -210,6 +210,7 @@ public sealed class LuaStack(int initialSize = 256)
     [DebuggerBrowsable(DebuggerBrowsableState.RootHidden)]
     Span<LuaValue> Span => AsSpan();
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void SetTop(int top)
     {
         EnsureCapacity(top);

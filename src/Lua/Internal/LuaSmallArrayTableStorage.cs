@@ -73,6 +73,7 @@ sealed class LuaSmallArrayTableStorage : LuaTableStorage
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public override void SetArrayValue(int index, in LuaValue value)
     {
         EnsureArrayCapacityInPlace(index);

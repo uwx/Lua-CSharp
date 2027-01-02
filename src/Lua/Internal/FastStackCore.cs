@@ -78,7 +78,24 @@ public struct FastStackCore<T>
 
     public void PopUntil(int top)
     {
-        array.AsSpan(top, tail - top).Clear();
+        var count = tail - top;
+        if (count <= 0)
+        {
+            return;
+        }
+
+        if (count <= 4)
+        {
+            for (var i = top; i < tail; i++)
+            {
+                array[i] = default;
+            }
+        }
+        else
+        {
+            array.AsSpan(top, count).Clear();
+        }
+
         tail = top;
     }
 
