@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Lua.CodeAnalysis;
 using Lua.Internal;
@@ -121,6 +122,8 @@ public class LuaRuntimeException : Exception, ILuaTracebackBuildable
     internal LuaState? State { get; private set; } = default!;
     public LuaValue ErrorObject { get; }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static void AttemptInvalidOperation(LuaState? state, string op, LuaValue a, LuaValue b)
     {
         // Ordering follows luaG_ordererror: "compare X with Y", not the operator's own name.
@@ -142,6 +145,8 @@ public class LuaRuntimeException : Exception, ILuaTracebackBuildable
         );
     }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     static void ThrowComparisonFailed(LuaState? state, LuaValue a, LuaValue b)
     {
         var typeA = LuaValue.ToString(a.Type);
@@ -154,11 +159,15 @@ public class LuaRuntimeException : Exception, ILuaTracebackBuildable
         throw new LuaRuntimeException(state, $"attempt to compare {typeA} with {typeB}");
     }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static void AttemptInvalidOperation(LuaState? state, string op, LuaValue a)
     {
         throw new LuaRuntimeException(state, $"attempt to {op} a {a.TypeToString()} value");
     }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal static void AttemptInvalidOperationOnLuaStack(
         LuaState state,
         string op,
@@ -209,6 +218,8 @@ public class LuaRuntimeException : Exception, ILuaTracebackBuildable
         throw new LuaRuntimeException(state, builder.AsSpan().ToString());
     }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal static void AttemptInvalidOperationOnLuaStack(
         LuaState state,
         string op,
@@ -239,6 +250,8 @@ public class LuaRuntimeException : Exception, ILuaTracebackBuildable
         throw new LuaRuntimeException(state, builder.AsSpan().ToString());
     }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal static void AttemptInvalidOperationOnUpValues(LuaState state, string op, int reg)
     {
         var caller = state.GetCurrentFrame();
@@ -332,11 +345,15 @@ public class LuaRuntimeException : Exception, ILuaTracebackBuildable
         return null;
     }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static void BadArgument(LuaState state, int argumentId)
     {
         BadArgument(state, argumentId, "value expected");
     }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static void BadArgument(
         LuaState state,
         int argumentId,
@@ -352,6 +369,8 @@ public class LuaRuntimeException : Exception, ILuaTracebackBuildable
         );
     }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static void BadArgument(
         LuaState state,
         int argumentId,
@@ -366,11 +385,15 @@ public class LuaRuntimeException : Exception, ILuaTracebackBuildable
         );
     }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static void BadArgument(LuaState state, int argumentId, string expected, string actual)
     {
         BadArgument(state, argumentId, $"{expected} expected, got {actual}");
     }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static void BadArgument(LuaState state, int argumentId, string[] expected, string actual)
     {
         if (expected.Length == 0)
@@ -381,6 +404,8 @@ public class LuaRuntimeException : Exception, ILuaTracebackBuildable
         BadArgument(state, argumentId, $"{string.Join(" or ", expected)} expected, got {actual}");
     }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static void BadArgument(LuaState state, int argumentId, string message)
     {
         var (nameWhat, name) = GetCurrentFunctionName(state);
@@ -396,6 +421,8 @@ public class LuaRuntimeException : Exception, ILuaTracebackBuildable
         throw new LuaRuntimeException(state, $"bad argument #{argumentId} to '{name}' ({message})");
     }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static void BadArgumentNumberIsNotInteger(LuaState state, int argumentId)
     {
         BadArgument(state, argumentId, "number has no integer representation");

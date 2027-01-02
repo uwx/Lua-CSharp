@@ -1492,6 +1492,15 @@ public static partial class LuaVirtualMachine
             return true;
         }
 
+        // A table without a metatable has no __len, so its length is the array length.
+        if (vb.Type is LuaValueType.Table && vb.TryReadTable(out var table) && table.Metatable is null)
+        {
+            Unsafe.Add(ref stackHead, iA) = table.ArrayLength;
+            stack.NotifyTop(iA + frameBase + 1);
+            doRestart = false;
+            return true;
+        }
+
         if (ExecuteUnaryOperationMetaMethod(vb, context, OpCode.Len, out doRestart))
         {
             return true;

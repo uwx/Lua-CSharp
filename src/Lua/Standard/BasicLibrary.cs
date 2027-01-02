@@ -731,6 +731,7 @@ public sealed class BasicLibrary
         return new(context.Return(parsed.HasValue ? new LuaValue(parsed.Value) : LuaValue.Nil));
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     static double? StringToDouble(ReadOnlySpan<char> text, int toBase)
     {
         text = text.Trim(" \f\n\r\t\v");

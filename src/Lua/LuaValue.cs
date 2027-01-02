@@ -759,6 +759,7 @@ public readonly struct LuaValue : IEquatable<LuaValue>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal object ReadAsObject() => referenceValue!;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     bool TryParseToDouble(out double result)
     {
         if (Type != LuaValueType.String)

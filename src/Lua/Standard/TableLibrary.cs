@@ -527,6 +527,7 @@ public sealed class TableLibrary
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static ValueTask<bool> CompareAsync(
         LuaState state,
         LuaFunction? comparer,

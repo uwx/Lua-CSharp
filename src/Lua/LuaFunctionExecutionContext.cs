@@ -81,6 +81,7 @@ public readonly record struct LuaFunctionExecutionContext
         return ReadArgument<T>(index, in GetArgumentRef(index));
     }
 
+    [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
     void ThrowMissingArgument<T>(int index)
     {
@@ -176,6 +177,7 @@ public readonly record struct LuaFunctionExecutionContext
         return default!;
     }
 
+    [DoesNotReturn]
     [MethodImpl(MethodImplOptions.NoInlining)]
     void ThrowArgumentError<T>(int index, in LuaValue arg)
     {
@@ -287,6 +289,8 @@ public readonly record struct LuaFunctionExecutionContext
         return State.GetCurrentFrame().Function as CSharpClosure;
     }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal void ThrowBadArgument(int index, string message)
     {
         // Callers pass a complete Lua message ("index out of range", "base out of range"); wrapping
@@ -294,6 +298,8 @@ public readonly record struct LuaFunctionExecutionContext
         LuaRuntimeException.BadArgument(State, index, message);
     }
 
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
     void ThrowIfArgumentNotExists(int index)
     {
         if (ArgumentCount <= index)
